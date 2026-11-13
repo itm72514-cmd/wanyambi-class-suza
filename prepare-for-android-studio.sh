@@ -23,13 +23,18 @@ fi
 
 echo "[1/2] Folda sahihi ya Gradle: $(pwd)"
 
-if [ ! -f "debug.keystore" ] && [ -f "debug.keystore.base64" ]; then
-  echo "[2/2] Tunatengeneza debug.keystore..."
-  if base64 --decode debug.keystore.base64 > debug.keystore 2>/dev/null; then
-    echo "     - debug.keystore imetengenezwa!"
+if [ ! -f "debug.keystore" ]; then
+  if [ -f "debug.keystore.base64" ]; then
+    echo "[2/2] Tunatengeneza debug.keystore kutoka debug.keystore.base64..."
+    if base64 --decode debug.keystore.base64 > debug.keystore 2>/dev/null; then
+      echo "     - debug.keystore imetengenezwa!"
+    else
+      base64 -D -i debug.keystore.base64 -o debug.keystore
+      echo "     - debug.keystore imetengenezwa!"
+    fi
   else
-    base64 -D -i debug.keystore.base64 -o debug.keystore
-    echo "     - debug.keystore imetengenezwa!"
+    echo "[2/2] Tunatengeneza debug.keystore mpya kupitia keytool..."
+    keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
   fi
 else
   echo "[2/2] debug.keystore tayari ipo."

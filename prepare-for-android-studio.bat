@@ -29,18 +29,19 @@ if not exist "settings.gradle.kts" (
 :found_project
 echo [1/3] Folda sahihi ya Gradle imethibitishwa: %CD%
 
-REM 2. Tengeneza debug.keystore kutoka debug.keystore.base64 kama haipo
+REM 2. Tengeneza debug.keystore kutoka debug.keystore.base64 au keytool kama haipo
 if not exist "debug.keystore" (
     if exist "debug.keystore.base64" (
-        echo [2/3] Tunatengeneza debug.keystore kwa ajili ya Android Studio Debug Build...
+        echo [2/3] Tunatengeneza debug.keystore kutoka debug.keystore.base64...
         powershell -NoProfile -ExecutionPolicy Bypass -Command "$b64 = (Get-Content 'debug.keystore.base64' -Raw).Trim(); [System.IO.File]::WriteAllBytes('debug.keystore', [System.Convert]::FromBase64String($b64))"
-        if exist "debug.keystore" (
-            echo      - debug.keystore imetengenezwa kikamilifu!
-        ) else (
-            echo      - [ONYO] Imeshindikana kutengeneza debug.keystore kupitia PowerShell.
-        )
     ) else (
-        echo [2/3] debug.keystore.base64 haikuonekana, tunaendelea...
+        echo [2/3] Tunatengeneza debug.keystore mpya kupitia keytool...
+        keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+    )
+    if exist "debug.keystore" (
+        echo      - debug.keystore imetengenezwa kikamilifu!
+    ) else (
+        echo      - [ONYO] Imeshindikana kutengeneza debug.keystore.
     )
 ) else (
     echo [2/3] debug.keystore tayari ipo.
