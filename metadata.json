@@ -1,0 +1,6 @@
+{
+  "name": "Wanyambi Class",
+  "description": "Mfumo wa Darasa wa Wanyambi Class — Animal Health and Production (Afya na Uzalishaji wa Wanyama) wenye miaka 3 na semester 6, usimamizi wa Admin, nyenzo za masomo, video, majadiliano na mikutano.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

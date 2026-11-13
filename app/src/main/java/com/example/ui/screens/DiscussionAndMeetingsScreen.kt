@@ -1,0 +1,1371 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.animation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.*
+import com.example.ui.ClassroomViewModel
+import com.example.ui.theme.*
+import kotlinx.coroutines.launch
+
+@Composable
+fun DiscussionAndMeetingsScreen(
+    viewModel: ClassroomViewModel,
+    modifier: Modifier = Modifier
+) {
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = Chat, 1 = Meetings, 2 = Transcripts
+    val messages by viewModel.chatMessages.collectAsState()
+    val meetings by viewModel.meetings.collectAsState()
+    val currentUser by viewModel.currentUser.collectAsState()
+    val students by viewModel.students.collectAsState()
+    val transcripts by viewModel.transcripts.collectAsState()
+
+    var showScheduleDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(BackgroundLight)
+    ) {
+        // Tab header
+        TabRow(
+            selectedTabIndex = selectedTab,
+            containerColor = SurfaceLight,
+            contentColor = IndigoPrimary
+        ) {
+            Tab(
+                selected = selectedTab == 0,
+                onClick = { selectedTab = 0 },
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Mazungumzo", fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.testTag("tab_group_chat")
+            )
+            Tab(
+                selected = selectedTab == 1,
+                onClick = { selectedTab = 1 },
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.VideoCall, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Mikutano (${meetings.size})", fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.testTag("tab_meetings")
+            )
+            Tab(
+                selected = selectedTab == 2,
+                onClick = { selectedTab = 2 },
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Nakala (${transcripts.size})", fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.testTag("tab_transcripts")
+            )
+        }
+
+        val isDiscussionProtected by viewModel.isDiscussionProtectedWithPin.collectAsState()
+        Surface(
+            color = if (isDiscussionProtected) RoseContainer.copy(alpha = 0.5f) else SurfaceVariantLight,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isDiscussionProtected) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = null,
+                        tint = if (isDiscussionProtected) RoseAccent else IndigoPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isDiscussionProtected) "Mazungumzo Yamewekewa Ulinzi wa PIN" else "Mazungumzo ya Darasa (Wazi)",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = if (isDiscussionProtected) RoseAccent else TextSecondaryDark
+                        )
+                    )
+                }
+
+                TextButton(
+                    onClick = { viewModel.toggleDiscussionPinProtection(!isDiscussionProtected) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .height(28.dp)
+                        .testTag("toggle_discussion_pin_protection")
+                ) {
+                    Text(
+                        text = if (isDiscussionProtected) "Zima PIN" else "Weka PIN",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isDiscussionProtected) RoseAccent else IndigoPrimary
+                    )
+                }
+            }
+        }
+
+        when (selectedTab) {
+            0 -> {
+                val context = LocalContext.current
+                // Group Chat WhatsApp Style
+                WhatsAppStyleChatView(
+                    messages = messages,
+                    currentUser = currentUser,
+                    activeMembersCount = students.count { it.status == StudentStatus.ACTIVE } + 1,
+                    onSendMessage = { text, attType, attTitle ->
+                        viewModel.sendChatMessage(text, attType, attTitle, context)
+                    }
+                )
+            }
+            1 -> {
+                // Chronological Meeting Schedule & Virtual Study Rooms
+                ChronologicalMeetingsView(
+                    viewModel = viewModel,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                // Audio discussion transcripts directly stored in Cloud Firestore
+                MeetingTranscriptsTabContent(
+                    viewModel = viewModel,
+                    transcripts = transcripts,
+                    meetings = meetings,
+                    onShareToChat = { transcriptText ->
+                        viewModel.sendChatMessage(text = transcriptText)
+                        selectedTab = 0
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    if (showScheduleDialog) {
+        ScheduleMeetingDialog(
+            onDismiss = { showScheduleDialog = false },
+            onConfirm = { title, desc, time, duration, platform, link ->
+                viewModel.scheduleMeeting(title, desc, time, duration, platform, link, context = context)
+                showScheduleDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+fun WhatsAppStyleChatView(
+    messages: List<ChatMessage>,
+    currentUser: CurrentUser?,
+    activeMembersCount: Int,
+    onSendMessage: (String, MaterialType?, String?) -> Unit
+) {
+    var textInput by remember { mutableStateOf("") }
+    var showAttachmentMenu by remember { mutableStateOf(false) }
+    var selectedAttachmentType by remember { mutableStateOf<MaterialType?>(null) }
+    var attachmentTitle by remember { mutableStateOf("") }
+
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Chat Sub-header
+        Surface(
+            color = SurfaceVariantLight,
+            tonalElevation = 1.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldLight)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "$activeMembersCount Wanafunzi & Admin Wapo Mtandaoni",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = TextSecondaryDark
+                    )
+                )
+
+                Spacer(modifier = Modifier.weight(1f))
+
+                Surface(
+                    color = IndigoContainer,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        text = "Majadiliano ya Masomo",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = IndigoPrimary,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+        }
+
+        // Messages Stream
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 12.dp)
+        ) {
+            items(messages) { message ->
+                val isMe = currentUser != null && (message.senderId == currentUser.id || message.senderName == currentUser.name)
+                ChatBubble(message = message, isMe = isMe)
+            }
+        }
+
+        // Attachment Preview indicator if selected
+        AnimatedVisibility(visible = selectedAttachmentType != null) {
+            Surface(
+                color = EmeraldContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = when (selectedAttachmentType) {
+                            MaterialType.VIDEO -> Icons.Default.PlayCircle
+                            MaterialType.PHOTO -> Icons.Default.Image
+                            else -> Icons.Default.Description
+                        },
+                        contentDescription = null,
+                        tint = EmeraldAccent
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Kiambatisho: ${attachmentTitle.ifBlank { selectedAttachmentType?.name }}",
+                        style = MaterialTheme.typography.labelMedium.copy(color = EmeraldAccent, fontWeight = FontWeight.Bold),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(onClick = { selectedAttachmentType = null; attachmentTitle = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Ondoa", tint = EmeraldAccent)
+                    }
+                }
+            }
+        }
+
+        // Bottom Input Row (WhatsApp bar)
+        Surface(
+            color = SurfaceLight,
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Attachments button (+)
+                Box {
+                    IconButton(
+                        onClick = { showAttachmentMenu = true },
+                        modifier = Modifier.testTag("chat_attachment_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AttachFile,
+                            contentDescription = "Ambatanisha faili",
+                            tint = IndigoPrimary
+                        )
+                    }
+
+                    DropdownMenu(
+                        expanded = showAttachmentMenu,
+                        onDismissRequest = { showAttachmentMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Ambatanisha Video ya Somo") },
+                            leadingIcon = { Icon(Icons.Default.PlayCircle, contentDescription = null, tint = RoseAccent) },
+                            onClick = {
+                                selectedAttachmentType = MaterialType.VIDEO
+                                attachmentTitle = "Video ya Mwongozo wa Topic"
+                                showAttachmentMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Ambatanisha Picha ya Ubao") },
+                            leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, tint = Color(0xFF8B5CF6)) },
+                            onClick = {
+                                selectedAttachmentType = MaterialType.PHOTO
+                                attachmentTitle = "Picha ya Michoro ya Darasa"
+                                showAttachmentMenu = false
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Ambatanisha Nothi / PDF") },
+                            leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, tint = EmeraldAccent) },
+                            onClick = {
+                                selectedAttachmentType = MaterialType.NOTES
+                                attachmentTitle = "Muhtasari wa Nothi za Somo (PDF)"
+                                showAttachmentMenu = false
+                            }
+                        )
+                    }
+                }
+
+                // Text field
+                OutlinedTextField(
+                    value = textInput,
+                    onValueChange = { textInput = it },
+                    placeholder = { Text("Andika ujumbe wa darasa hapa...") },
+                    maxLines = 4,
+                    shape = RoundedCornerShape(24.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = IndigoPrimary,
+                        unfocusedBorderColor = SurfaceVariantLight
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("chat_message_input")
+                )
+
+                Spacer(modifier = Modifier.width(6.dp))
+
+                // Send button
+                FloatingActionButton(
+                    onClick = {
+                        if (textInput.isNotBlank() || selectedAttachmentType != null) {
+                            onSendMessage(
+                                textInput.trim(),
+                                selectedAttachmentType,
+                                if (selectedAttachmentType != null) attachmentTitle else null
+                            )
+                            textInput = ""
+                            selectedAttachmentType = null
+                            attachmentTitle = ""
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(messages.size)
+                            }
+                        }
+                    },
+                    containerColor = EmeraldAccent,
+                    contentColor = Color.White,
+                    shape = CircleShape,
+                    modifier = Modifier
+                        .size(46.dp)
+                        .testTag("chat_send_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = "Tuma",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ChatBubble(message: ChatMessage, isMe: Boolean) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isMe) Alignment.End else Alignment.Start
+    ) {
+        Row(
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
+        ) {
+            if (!isMe) {
+                // Sender Avatar
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when (message.senderRole) {
+                                UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.CO_ADMIN -> AmberGold
+                                UserRole.CR -> IndigoPrimary
+                                UserRole.STUDENT -> EmeraldAccent
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = message.senderName.take(1),
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+
+            Surface(
+                color = if (isMe) EmeraldContainer else SurfaceLight,
+                shape = RoundedCornerShape(
+                    topStart = 16.dp,
+                    topEnd = 16.dp,
+                    bottomStart = if (isMe) 16.dp else 2.dp,
+                    bottomEnd = if (isMe) 2.dp else 16.dp
+                ),
+                shadowElevation = 1.dp,
+                modifier = Modifier.widthIn(max = 280.dp)
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    if (!isMe) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(bottom = 2.dp)
+                        ) {
+                            Text(
+                                text = message.senderName,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = when (message.senderRole) {
+                                        UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.CO_ADMIN -> AmberGold
+                                        UserRole.CR -> IndigoPrimary
+                                        UserRole.STUDENT -> EmeraldAccent
+                                    }
+                                )
+                            )
+                            if (message.senderRole.isAdmin) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Surface(
+                                    color = AmberGold,
+                                    shape = RoundedCornerShape(3.dp)
+                                ) {
+                                    Text(
+                                        text = if (message.senderRole == UserRole.SUPER_ADMIN) "SUPER ADMIN" else if (message.senderRole == UserRole.CO_ADMIN) "CO-ADMIN" else "ADMIN",
+                                        color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                    )
+                                }
+                            } else if (message.senderRole == UserRole.CR) {
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Surface(
+                                    color = IndigoPrimary,
+                                    shape = RoundedCornerShape(3.dp)
+                                ) {
+                                    Text(
+                                        text = "CR",
+                                        color = Color.White,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Attached Material preview if any
+                    if (message.attachmentType != null) {
+                        Surface(
+                            color = Color.Black.copy(alpha = 0.05f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = when (message.attachmentType) {
+                                        MaterialType.VIDEO -> Icons.Default.PlayCircle
+                                        MaterialType.PHOTO -> Icons.Default.Image
+                                        else -> Icons.Default.MenuBook
+                                    },
+                                    contentDescription = null,
+                                    tint = IndigoPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = message.attachmentTitle ?: "Kiambatisho cha Somo",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = TextPrimaryDark
+                                    ),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = message.text,
+                        style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark)
+                    )
+
+                    Spacer(modifier = Modifier.height(2.dp))
+
+                    Text(
+                        text = message.timestamp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = TextMutedDark,
+                            fontSize = 9.sp
+                        ),
+                        modifier = Modifier.align(Alignment.End)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MeetingsListView(
+    meetings: List<ClassMeeting>,
+    currentUser: CurrentUser?,
+    onScheduleMeeting: () -> Unit
+) {
+    Scaffold(
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = onScheduleMeeting,
+                containerColor = IndigoPrimary,
+                contentColor = Color.White,
+                icon = { Icon(Icons.Default.AddComment, contentDescription = null) },
+                text = { Text("Ratiba Mkutano Mpya", fontWeight = FontWeight.Bold) },
+                modifier = Modifier.testTag("schedule_meeting_fab")
+            )
+        }
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = IndigoContainer),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Groups, contentDescription = null, tint = IndigoPrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Mikutano ya Majadiliano ya Darasa",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = IndigoPrimary
+                                )
+                            )
+                        }
+                        Text(
+                            text = "Vikao vya sauti au video kupitia Google Meet, Zoom au mfumo wa darasa kwa ajili ya kupitia topics ngumu za kila semester.",
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            items(meetings) { meeting ->
+                MeetingItemCard(meeting = meeting)
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(70.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun MeetingItemCard(meeting: ClassMeeting) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (meeting.isLive) {
+                    Surface(
+                        color = RoseContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(RoseAccent)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "KIKAO KINAENDELEA",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = RoseAccent
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = SurfaceVariantLight,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "KIMEANDALIWA",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = TextSecondaryDark
+                            ),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Surface(
+                    color = IndigoContainer,
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = meeting.platform,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoPrimary
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Text(
+                text = meeting.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimaryDark
+                )
+            )
+
+            Text(
+                text = meeting.description,
+                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
+                modifier = Modifier.padding(top = 4.dp)
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Schedule, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = meeting.scheduledTime,
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark, fontWeight = FontWeight.Medium)
+                )
+
+                Spacer(modifier = Modifier.width(12.dp))
+                Icon(Icons.Default.Person, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "Mwenyekiti: ${meeting.hostName}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Button(
+                onClick = { /* Join call link */ },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (meeting.isLive) RoseAccent else IndigoPrimary
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.VideoCall, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (meeting.isLive) "Jiunge na Mkutano Sasa (Live)" else "Fungua Kiungo cha Mkutano",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ScheduleMeetingDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (title: String, desc: String, time: String, duration: String, platform: String, link: String) -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var desc by remember { mutableStateOf("") }
+    var time by remember { mutableStateOf("Leo saa 11:00 Jioni") }
+    var duration by remember { mutableStateOf("Dakika 60") }
+    var platform by remember { mutableStateOf("Google Meet") }
+    var link by remember { mutableStateOf("https://meet.google.com/study-session") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ratiba Mkutano wa Majadiliano") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Mada ya Mkutano (Title)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = desc,
+                    onValueChange = { desc = it },
+                    label = { Text("Madhumuni na Agenda ya Kikao") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = time,
+                    onValueChange = { time = it },
+                    label = { Text("Tarehe & Saa ya Kuanza") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = platform,
+                    onValueChange = { platform = it },
+                    label = { Text("Jukwaa (Google Meet / Zoom)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = link,
+                    onValueChange = { link = it },
+                    label = { Text("Kiungo cha Kujiunga (Meeting Link)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (title.isNotBlank()) {
+                        onConfirm(title.trim(), desc.trim(), time.trim(), duration.trim(), platform.trim(), link.trim())
+                    }
+                },
+                enabled = title.isNotBlank()
+            ) {
+                Text("Weka Ratiba")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Ghairi")
+            }
+        }
+    )
+}
+
+@Composable
+fun MeetingTranscriptsTabContent(
+    viewModel: ClassroomViewModel,
+    transcripts: List<MeetingTranscript>,
+    meetings: List<ClassMeeting>,
+    onShareToChat: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val currentUser by viewModel.currentUser.collectAsState()
+    val isAdminOrCr = currentUser?.role?.isAdmin == true || currentUser?.role == UserRole.CR
+
+    var searchQuery by remember { mutableStateOf("") }
+    var selectedMeetingForRecording by remember { mutableStateOf<ClassMeeting?>(null) }
+    var showSelectMeetingDialog by remember { mutableStateOf(false) }
+
+    val filteredTranscripts = remember(transcripts, searchQuery) {
+        if (searchQuery.isBlank()) transcripts
+        else {
+            transcripts.filter {
+                it.meetingTitle.contains(searchQuery, ignoreCase = true) ||
+                        it.text.contains(searchQuery, ignoreCase = true) ||
+                        it.authorName.contains(searchQuery, ignoreCase = true) ||
+                        (it.courseCode?.contains(searchQuery, ignoreCase = true) == true)
+            }
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // Hero Banner
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = IndigoContainer),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(IndigoPrimary),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.RecordVoiceOver,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Nakala za Sauti (Firestore Synced)",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = IndigoPrimary
+                                        )
+                                    )
+                                    Text(
+                                        text = "Ubadilishaji wa sauti kuwa maandishi papo hapo",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "Rekodi mijadala ya darasa, masomo ya vitendo vya mifugo (SUZA Animal Health & Production), na mikutano ya mtandaoni kwa Kiswahili au Kiingereza. Nakala huhifadhiwa moja kwa moja kwenye Cloud Firestore kwa rejea ya wote.",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                color = TextPrimaryDark,
+                                lineHeight = 18.sp
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Button(
+                            onClick = {
+                                if (meetings.isNotEmpty()) {
+                                    showSelectMeetingDialog = true
+                                } else {
+                                    // Fallback to a general discussion session meeting object
+                                    selectedMeetingForRecording = ClassMeeting(
+                                        id = "adhoc_${System.currentTimeMillis()}",
+                                        title = "Mjadala Mkuu wa Darasa (Animal Health)",
+                                        description = "Mazungumzo ya ana kwa ana na maswali ya wanafunzi",
+                                        scheduledTime = "Leo, 17:00",
+                                        scheduledDateEpochMs = System.currentTimeMillis(),
+                                        dateDisplay = "Leo",
+                                        timeDisplay = "Sasa",
+                                        duration = "Dakika 45",
+                                        platform = "Darasa la Ana kwa Ana",
+                                        meetLink = "https://suza.ac.tz",
+                                        hostName = currentUser?.name ?: "Mwanafunzi"
+                                    )
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("btn_record_new_transcript")
+                        ) {
+                            Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Anza Kurekodi Sauti kwa Maikrofoni", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // Search Bar
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Tafuta nakala ya mkutano, mada, au maneno...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMutedDark) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Default.Clear, contentDescription = "Futa")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = SurfaceLight,
+                        unfocusedContainerColor = SurfaceLight
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("transcript_search_input")
+                )
+            }
+
+            // Transcript Items
+            if (filteredTranscripts.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 24.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Hearing,
+                                contentDescription = null,
+                                tint = TextMutedDark,
+                                modifier = Modifier.size(54.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = if (searchQuery.isBlank()) "Bado Hakuna Nakala Zilizorekodiwa" else "Hakuna nakala inayofanana na utafutaji",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Bonyeza kitufe cha kurekodi hapo juu au alama ya maikrofoni kwenye kadi yoyote ya mkutano ili kuanza kurekodi maelezo na maelekezo ya mwalimu.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = TextSecondaryDark,
+                                    textAlign = TextAlign.Center
+                                ),
+                                modifier = Modifier.padding(top = 6.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(filteredTranscripts, key = { it.id }) { transcript ->
+                    TranscriptCardItem(
+                        transcript = transcript,
+                        canDelete = isAdminOrCr || currentUser?.name == transcript.authorName,
+                        onCopy = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            val clip = ClipData.newPlainText("Nakala ya Mkutano", transcript.text)
+                            clipboard.setPrimaryClip(clip)
+                            Toast.makeText(context, "Nakala imenakiliwa kwenye clipboard!", Toast.LENGTH_SHORT).show()
+                        },
+                        onShareToChat = {
+                            onShareToChat("📢 [Nakala ya Sauti - ${transcript.meetingTitle}]\n\n\"${transcript.text}\"\n\n— Imenakiliwa na ${transcript.authorName} (${transcript.timestampDisplay})")
+                        },
+                        onDelete = {
+                            viewModel.deleteMeetingTranscript(transcript.id)
+                            Toast.makeText(context, "Nakala imefutwa", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                }
+            }
+
+            item {
+                Spacer(modifier = Modifier.height(80.dp))
+            }
+        }
+
+        // Floating Action Button to record speech
+        FloatingActionButton(
+            onClick = {
+                if (meetings.isNotEmpty()) {
+                    showSelectMeetingDialog = true
+                } else {
+                    selectedMeetingForRecording = ClassMeeting(
+                        id = "adhoc_${System.currentTimeMillis()}",
+                        title = "Mjadala wa Darasa (Animal Health)",
+                        description = "Mazungumzo na masomo ya vitendo",
+                        scheduledTime = "Leo, 17:00",
+                        scheduledDateEpochMs = System.currentTimeMillis(),
+                        dateDisplay = "Leo",
+                        timeDisplay = "Sasa",
+                        duration = "Dakika 30",
+                        platform = "Darasa la SUZA",
+                        meetLink = "https://suza.ac.tz",
+                        hostName = currentUser?.name ?: "Mwanafunzi"
+                    )
+                }
+            },
+            containerColor = RoseAccent,
+            contentColor = Color.White,
+            shape = CircleShape,
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(20.dp)
+                .testTag("fab_record_transcript")
+        ) {
+            Icon(Icons.Default.Mic, contentDescription = "Rekodi Sauti")
+        }
+    }
+
+    // Modal to pick meeting to record for
+    if (showSelectMeetingDialog) {
+        AlertDialog(
+            onDismissRequest = { showSelectMeetingDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.VideoCall, contentDescription = null, tint = IndigoPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Chagua Mkutano wa Kurekodi", fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 300.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(meetings) { meeting ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceVariantLight,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showSelectMeetingDialog = false
+                                    selectedMeetingForRecording = meeting
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = meeting.title,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "${meeting.dateDisplay} • ${meeting.timeDisplay}",
+                                        style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                                    )
+                                }
+                                Icon(Icons.Default.Mic, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showSelectMeetingDialog = false
+                        selectedMeetingForRecording = ClassMeeting(
+                            id = "adhoc_${System.currentTimeMillis()}",
+                            title = "Mjadala wa Jumla wa Darasa (General Discussion)",
+                            description = "Mazungumzo ya wazi ya wanafunzi na walimu",
+                            scheduledTime = "Leo, 17:00",
+                            scheduledDateEpochMs = System.currentTimeMillis(),
+                            dateDisplay = "Leo",
+                            timeDisplay = "Sasa",
+                            duration = "Kikao Huria",
+                            platform = "Darasa la SUZA",
+                            meetLink = "https://suza.ac.tz",
+                            hostName = currentUser?.name ?: "Mwanafunzi"
+                        )
+                    }
+                ) {
+                    Text("Mjadala wa Jumla (Bila Mkutano)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSelectMeetingDialog = false }) {
+                    Text("Ghairi")
+                }
+            }
+        )
+    }
+
+    // Active Transcription Dialog
+    if (selectedMeetingForRecording != null) {
+        MeetingTranscriptionDialog(
+            meeting = selectedMeetingForRecording!!,
+            viewModel = viewModel,
+            onDismiss = { selectedMeetingForRecording = null }
+        )
+    }
+}
+
+@Composable
+private fun TranscriptCardItem(
+    transcript: MeetingTranscript,
+    canDelete: Boolean,
+    onCopy: () -> Unit,
+    onShareToChat: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("transcript_item_${transcript.id}")
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            // Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        color = IndigoPrimary.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Icon(Icons.Default.EventNote, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(13.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = transcript.meetingTitle,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = IndigoPrimary,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (transcript.language.contains("sw", ignoreCase = true)) EmeraldContainer else IndigoContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = if (transcript.language.contains("sw", ignoreCase = true)) "Kiswahili" else "English",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (transcript.language.contains("sw", ignoreCase = true)) EmeraldAccent else IndigoPrimary,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = transcript.timestampDisplay,
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark, fontSize = 11.sp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Author and Role
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.AccountCircle, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(16.dp))
+                Text(
+                    text = transcript.authorName,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Surface(
+                    color = if (transcript.authorRole.isAdmin) EmeraldContainer else SurfaceVariantLight,
+                    shape = RoundedCornerShape(4.dp)
+                ) {
+                    Text(
+                        text = if (transcript.authorRole.isAdmin) "Mwalimu" else if (transcript.authorRole == UserRole.CR) "CR" else "Mwanafunzi",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (transcript.authorRole.isAdmin) EmeraldAccent else TextSecondaryDark,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Transcript text block
+            Surface(
+                color = SurfaceVariantLight,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = transcript.text,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        color = TextPrimaryDark,
+                        lineHeight = 22.sp
+                    ),
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Action row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = onCopy,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("transcript_copy_btn_${transcript.id}")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Nakili", fontSize = 12.sp)
+                    }
+
+                    TextButton(
+                        onClick = onShareToChat,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("transcript_share_btn_${transcript.id}")
+                    ) {
+                        Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Tuma Kwenye Chat", fontSize = 12.sp)
+                    }
+                }
+
+                if (canDelete) {
+                    IconButton(
+                        onClick = { showDeleteConfirm = true },
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("transcript_delete_btn_${transcript.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = "Futa Nakala",
+                            tint = RoseAccent.copy(alpha = 0.8f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Futa Nakala Hii?") },
+            text = { Text("Je, una uhakika unataka kufuta nakala hii kutoka Cloud Firestore? Hatua hii haiwezi kurudishwa.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RoseAccent)
+                ) {
+                    Text("Futa")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Ghairi")
+                }
+            }
+        )
+    }
+}

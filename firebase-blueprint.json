@@ -1,0 +1,76 @@
+{
+  "entities": {
+    "UserProfile": {
+      "collection": "users",
+      "fields": {
+        "name": { "type": "string", "required": true },
+        "email": { "type": "string", "required": true },
+        "reg_no": { "type": "string", "required": true },
+        "year": { "type": "number", "required": true },
+        "role": { "type": "string", "required": true },
+        "status": { "type": "string", "required": true },
+        "device_id": { "type": "string", "required": false },
+        "avatar_id": { "type": "string", "required": false },
+        "registered_at": { "type": "number", "required": true }
+      }
+    },
+    "Subject": {
+      "collection": "subjects",
+      "fields": {
+        "code": { "type": "string", "required": true },
+        "name": { "type": "string", "required": true },
+        "semester": { "type": "string", "required": true },
+        "lecturer": { "type": "string", "required": true },
+        "credits": { "type": "number", "required": true }
+      }
+    },
+    "StudyMaterial": {
+      "collection": "study_materials",
+      "fields": {
+        "subject_id": { "type": "string", "required": true },
+        "semester": { "type": "string", "required": true },
+        "type": { "type": "string", "required": true },
+        "title": { "type": "string", "required": true },
+        "storage_path": { "type": "string", "required": true },
+        "file_size": { "type": "number", "required": true },
+        "visibility": { "type": "string", "required": true },
+        "uploaded_by": { "type": "string", "required": true },
+        "uploaded_at": { "type": "number", "required": true }
+      }
+    },
+    "AuditLog": {
+      "collection": "audit_logs",
+      "fields": {
+        "event_type": { "type": "string", "required": true },
+        "user_id": { "type": "string", "required": true },
+        "device_id": { "type": "string", "required": true },
+        "timestamp": { "type": "number", "required": true },
+        "details": { "type": "string", "required": false }
+      }
+    },
+    "ClassMeeting": {
+      "collection": "class_meetings",
+      "fields": {
+        "title": { "type": "string", "required": true },
+        "subject_id": { "type": "string", "required": true },
+        "semester": { "type": "string", "required": true },
+        "meeting_url": { "type": "string", "required": true },
+        "platform": { "type": "string", "required": true },
+        "scheduled_date_epoch_ms": { "type": "number", "required": true },
+        "scheduled_by": { "type": "string", "required": true }
+      }
+    },
+    "ChatMessage": {
+      "collection": "chat_messages",
+      "fields": {
+        "sender_id": { "type": "string", "required": true },
+        "sender_name": { "type": "string", "required": true },
+        "sender_role": { "type": "string", "required": true },
+        "text": { "type": "string", "required": true },
+        "timestamp": { "type": "string", "required": true },
+        "is_reported": { "type": "boolean", "required": false },
+        "is_deleted": { "type": "boolean", "required": false }
+      }
+    }
+  }
+}

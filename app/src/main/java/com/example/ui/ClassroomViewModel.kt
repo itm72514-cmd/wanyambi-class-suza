@@ -1,0 +1,872 @@
+package com.example.ui
+
+import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.ClassroomDatabase
+import com.example.data.local.entity.StudyMaterialEntity
+import com.example.data.model.*
+import com.example.data.repository.ClassroomRepository
+import com.example.data.repository.FirestoreClassroomRepository
+import com.example.data.service.FcmNotificationManager
+import com.example.data.sync.NetworkSyncMonitor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+data class UiNotification(
+    val message: String,
+    val isError: Boolean = false
+)
+
+class ClassroomViewModel(
+    private val repository: ClassroomRepository = ClassroomRepository()
+) : ViewModel() {
+
+    private var networkSyncMonitor: NetworkSyncMonitor? = null
+
+    val currentUser = repository.currentUser
+    val classAccessCode = repository.classAccessCode
+    val adminPin = repository.adminPin
+    val deviceDeviceId = repository.deviceDeviceId
+    val years = repository.years
+    val semesters = repository.semesters
+    val courses = repository.courses
+    val materials = repository.materials
+    val chatMessages = repository.chatMessages
+    val meetings = repository.meetings
+    val transcripts = repository.transcripts
+    val students = repository.students
+    val announcements = repository.announcements
+    val timetable = repository.timetable
+    val auditLogs = repository.auditLogs
+    val isOfflineMode = repository.isOfflineMode
+    val lastSyncTime = repository.lastSyncTime
+    val syncState = repository.syncState
+    val pendingSyncCount = repository.pendingSyncCount
+
+    val fcmNotifications = repository.fcmNotifications
+    val unreadNotificationsCount = repository.unreadNotificationsCount
+    val fcmToken = repository.fcmToken
+    val studentProfile = repository.studentProfile
+
+    val firestoreRepository by lazy { FirestoreClassroomRepository() }
+
+    fun initFirestore() {
+        repository.bindFirestoreRepository(firestoreRepository)
+    }
+
+    val isOnline: StateFlow<Boolean>
+        get() = networkSyncMonitor?.isOnline ?: MutableStateFlow(true).asStateFlow()
+
+    fun initDatabase(context: Context) {
+        val db = ClassroomDatabase.getInstance(context)
+        repository.bindRoomDatabase(db.academicHierarchyDao(), viewModelScope)
+
+        // Retrieve and initialize FCM push token
+        repository.refreshFcmToken(context)
+
+        if (networkSyncMonitor == null) {
+            val monitor = NetworkSyncMonitor(context, viewModelScope)
+            monitor.setOnNetworkRestoredListener {
+                repository.syncOfflineData(viewModelScope)
+            }
+            networkSyncMonitor = monitor
+        }
+    }
+
+    private val _selectedYear = MutableStateFlow(1)
+    val selectedYear: StateFlow<Int> = _selectedYear.asStateFlow()
+
+    private val _selectedSemesterId = MutableStateFlow("Y1S1")
+    val selectedSemesterId: StateFlow<String> = _selectedSemesterId.asStateFlow()
+
+    private val _selectedCourseId = MutableStateFlow<String?>(null)
+    val selectedCourseId: StateFlow<String?> = _selectedCourseId.asStateFlow()
+
+    private val _materialFilter = MutableStateFlow<MaterialType?>(null)
+    val materialFilter: StateFlow<MaterialType?> = _materialFilter.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _notification = MutableStateFlow<UiNotification?>(null)
+    val notification: StateFlow<UiNotification?> = _notification.asStateFlow()
+
+    // Security Gate Authorization State (Year 1 Semester 1 is open by default, others require passcode for students)
+    private val _unlockedSemesters = MutableStateFlow<Set<String>>(setOf("Y1S1"))
+    val unlockedSemesters: StateFlow<Set<String>> = _unlockedSemesters.asStateFlow()
+
+    private val _isDiscussionUnlocked = MutableStateFlow(true)
+    val isDiscussionUnlocked: StateFlow<Boolean> = _isDiscussionUnlocked.asStateFlow()
+
+    // Protective PIN & Passcode Lock for Private Course Content & Discussions
+    private val _isPrivateContentUnlocked = MutableStateFlow(false)
+    val isPrivateContentUnlocked: StateFlow<Boolean> = _isPrivateContentUnlocked.asStateFlow()
+
+    private val _isDiscussionProtectedWithPin = MutableStateFlow(false)
+    val isDiscussionProtectedWithPin: StateFlow<Boolean> = _isDiscussionProtectedWithPin.asStateFlow()
+
+    fun selectYear(year: Int) {
+        _selectedYear.value = year
+        // Pick first semester of that year
+        val firstSemOfYear = semesters.value.firstOrNull { it.yearNumber == year }
+        if (firstSemOfYear != null) {
+            _selectedSemesterId.value = firstSemOfYear.id
+        }
+        _selectedCourseId.value = null
+    }
+
+    fun selectSemester(semesterId: String) {
+        _selectedSemesterId.value = semesterId
+        _selectedCourseId.value = null
+    }
+
+    fun selectCourse(courseId: String?) {
+        _selectedCourseId.value = courseId
+    }
+
+    fun setMaterialFilter(type: MaterialType?) {
+        _materialFilter.value = type
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun showNotification(message: String, isError: Boolean = false) {
+        _notification.value = UiNotification(message, isError)
+    }
+
+    fun clearNotification() {
+        _notification.value = null
+    }
+
+    fun loginWithFirebase(
+        email: String,
+        passwordInput: String,
+        onResult: (AuthResultType, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (result, message) = repository.loginWithFirebase(email, passwordInput)
+            val isError = result != AuthResultType.SUCCESS
+            showNotification(message, isError)
+            onResult(result, message)
+        }
+    }
+
+    fun loginStudent(
+        emailOrReg: String,
+        personalPasswordInput: String,
+        enteredPasscode: String = "",
+        onResult: (AuthResultType, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (result, message) = repository.loginWithFirebase(emailOrReg, personalPasswordInput)
+            val isError = result != AuthResultType.SUCCESS
+            showNotification(message, isError)
+            onResult(result, message)
+        }
+    }
+
+    fun loginStudent(emailOrReg: String, enteredPasscode: String, onResult: (AuthResultType) -> Unit) {
+        viewModelScope.launch {
+            val (result, message) = repository.loginWithFirebase(emailOrReg, enteredPasscode)
+            val isError = result != AuthResultType.SUCCESS
+            showNotification(message, isError)
+            onResult(result)
+        }
+    }
+
+    fun registerStudentSecure(
+        name: String,
+        email: String,
+        regNumber: String,
+        personalPassword: String,
+        year: Int = 1,
+        avatarId: String = "avatar_cow",
+        consentGiven: Boolean = true,
+        onResult: (AuthResultType, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (result, message) = repository.registerStudentSecure(
+                name = name,
+                email = email,
+                regNumber = regNumber,
+                password = personalPassword,
+                year = year,
+                avatarId = avatarId,
+                consentGiven = consentGiven
+            )
+            val isError = result != AuthResultType.ACCOUNT_PENDING && result != AuthResultType.SUCCESS
+            showNotification(message, isError)
+            onResult(result, message)
+        }
+    }
+
+    fun registerStudent(
+        name: String,
+        email: String,
+        regNumber: String,
+        personalPassword: String,
+        year: Int = 1,
+        profilePhotoUri: String? = null,
+        onResult: (AuthResultType, String) -> Unit
+    ) {
+        registerStudentSecure(
+            name = name,
+            email = email,
+            regNumber = regNumber,
+            personalPassword = personalPassword,
+            year = year,
+            avatarId = profilePhotoUri ?: "avatar_cow",
+            consentGiven = true,
+            onResult = onResult
+        )
+    }
+
+    fun sendPasswordReset(email: String, onComplete: (String) -> Unit) {
+        viewModelScope.launch {
+            val msg = repository.sendPasswordReset(email)
+            showNotification(msg, false)
+            onComplete(msg)
+        }
+    }
+
+    fun changePassword(oldPass: String, newPass: String, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val (success, msg) = repository.changePassword(oldPass, newPass)
+            showNotification(msg, !success)
+            onResult(success, msg)
+        }
+    }
+
+    fun approveStudentAccount(studentUid: String) {
+        viewModelScope.launch {
+            val success = repository.approveStudentAccount(studentUid)
+            if (success) {
+                showNotification("Akaunti ya mwanafunzi imeidhinishwa kikamilifu!", false)
+            } else {
+                showNotification("Hitilafu ya kuidhinisha akaunti.", true)
+            }
+        }
+    }
+
+    fun blockStudentAccount(studentUid: String) {
+        viewModelScope.launch {
+            val success = repository.blockStudentAccount(studentUid)
+            if (success) {
+                showNotification("Akaunti ya mwanafunzi imezuiwa.", false)
+            } else {
+                showNotification("Hitilafu ya kuzuia akaunti.", true)
+            }
+        }
+    }
+
+    fun resetStudentDeviceBinding(studentUid: String) {
+        viewModelScope.launch {
+            val success = repository.resetStudentDeviceBinding(studentUid)
+            if (success) {
+                showNotification("Kifaa cha mwanafunzi kimewekwa upya. Anaweza kuingia kwenye simu mpya.", false)
+            } else {
+                showNotification("Hitilafu ya kuweka upya kifaa.", true)
+            }
+        }
+    }
+
+    fun loginAdmin(pinOrPassword: String, onResult: (AuthResultType, String) -> Unit) {
+        val (result, message) = repository.loginAdmin(pinOrPassword)
+        val isError = result != AuthResultType.SUCCESS_ADMIN && result != AuthResultType.SUCCESS
+        showNotification(message, isError)
+        onResult(result, message)
+    }
+
+    fun loginAdmin(pinOrPassword: String, onResult: (AuthResultType) -> Unit) {
+        val (result, message) = repository.loginAdmin(pinOrPassword)
+        val isError = result != AuthResultType.SUCCESS_ADMIN && result != AuthResultType.SUCCESS
+        showNotification(message, isError)
+        onResult(result)
+    }
+
+    fun updateProfilePhoto(photoUri: String) {
+        repository.updateProfilePhoto(photoUri)
+        showNotification("Picha yako ya wasifu imesasishwa kikamilifu!", false)
+    }
+
+    fun updatePersonalPassword(newPass: String) {
+        repository.updatePersonalPassword(newPass)
+        showNotification("Nenosiri lako binafsi limesasishwa!", false)
+    }
+
+    fun logout() {
+        repository.logout()
+        showNotification("Umetoka kwenye mfumo wa darasa.", false)
+    }
+
+    fun switchRole(role: UserRole) {
+        repository.switchRole(role)
+        showNotification("Mtazamo umebadilika kuwa: ${role.name}", false)
+    }
+
+    fun uploadMaterial(
+        courseId: String,
+        semesterId: String,
+        title: String,
+        description: String,
+        type: MaterialType,
+        urlOrPath: String,
+        isFacultyOnly: Boolean = false,
+        context: Context? = null
+    ) {
+        repository.addMaterial(
+            courseId = courseId,
+            semesterId = semesterId,
+            title = title,
+            description = description,
+            type = type,
+            urlOrPath = urlOrPath,
+            isFacultyOnly = isFacultyOnly,
+            scope = viewModelScope,
+            context = context
+        )
+        val offlineMsg = if (isOfflineMode.value) " (Offline Cache - inasubiri mtandao)" else ""
+        showNotification("Umefanikiwa kupakia ${type.name}: $title$offlineMsg [Arifa ya FCM imetumwa]", false)
+    }
+
+    fun deleteMaterial(materialId: String) {
+        repository.deleteMaterial(materialId, viewModelScope)
+        showNotification("Nyenzo imefutwa kikamilifu.", false)
+    }
+
+    fun toggleBookmark(materialId: String) {
+        repository.toggleBookmark(materialId, viewModelScope)
+    }
+
+    fun downloadMaterial(materialId: String) {
+        val mat = materials.value.find { it.id == materialId }
+        val title = mat?.title ?: "Nyenzo"
+        repository.downloadMaterial(materialId, viewModelScope)
+        showNotification("Upakuaji umeanza: $title (Unaandaliwa kwa matumizi ya offline)", false)
+    }
+
+    fun removeDownloadedMaterial(materialId: String) {
+        repository.removeDownloadedMaterial(materialId, viewModelScope)
+        showNotification("Nyenzo imeondolewa kwenye kumbukumbu ya ndani ya simu.", false)
+    }
+
+    fun uploadSampleMaterial(courseId: String, semesterId: String, sampleType: MaterialType, context: Context? = null) {
+        repository.uploadSampleMaterial(courseId, semesterId, sampleType, viewModelScope, context)
+        showNotification("Sampuli ya ${sampleType.name} imepakiwa kikamilifu kwenye somo!", false)
+    }
+
+    fun sendChatMessage(
+        text: String,
+        attachmentType: MaterialType? = null,
+        attachmentTitle: String? = null,
+        context: Context? = null
+    ) {
+        if (text.isNotBlank() || attachmentTitle != null) {
+            repository.sendChatMessage(text, attachmentType, attachmentTitle, context)
+        }
+    }
+
+    fun updateStudentProfile(updated: StudentProfile) {
+        repository.updateStudentProfile(updated)
+        showNotification("Wasifu wa mwanafunzi umehifadhiwa kikamilifu!", false)
+    }
+
+    fun sendTestPushNotification(context: Context, category: NotificationCategory = NotificationCategory.NEW_MATERIAL) {
+        when (category) {
+            NotificationCategory.NEW_MATERIAL -> {
+                FcmNotificationManager.dispatchNewMaterialNotification(
+                    context = context,
+                    courseCode = "CS 204",
+                    courseName = "Mobile Application Development",
+                    materialTitle = "Mwongozo wa Jetpack Compose & FCM",
+                    materialType = "VIDEO",
+                    semesterId = "Y2S2",
+                    senderName = "Mhadhiri wa CS"
+                )
+            }
+            NotificationCategory.UPCOMING_MEETING -> {
+                FcmNotificationManager.dispatchUpcomingMeetingNotification(
+                    context = context,
+                    meetingTitle = "Kipindi cha Maswali na Majibu (Q&A)",
+                    scheduledTime = "Leo saa 11:30 Jioni",
+                    hostName = "Peter Joseph (CR)",
+                    meetLink = "https://meet.google.com/suza-cs204-qa"
+                )
+            }
+            NotificationCategory.GROUP_CHAT -> {
+                FcmNotificationManager.dispatchGroupChatNotification(
+                    context = context,
+                    senderName = "Amina Ally (Student)",
+                    messageText = "Nani mwenye past paper ya mwaka jana ya Database? Tafadhali itume hapa kwenye kikundi!"
+                )
+            }
+            else -> {
+                FcmNotificationManager.dispatchAnnouncementNotification(
+                    context = context,
+                    title = "Uthibitisho wa Usajili wa Masomo",
+                    content = "Wanafunzi wote mnatakiwa kuhakiki usajili wenu wa masomo kabla ya Ijumaa.",
+                    isUrgent = false,
+                    author = "Idara ya CS - SUZA"
+                )
+            }
+        }
+        showNotification("Arifa ya jaribio ya FCM imetumwa!", false)
+    }
+
+    fun scheduleMeeting(
+        title: String,
+        description: String,
+        date: String,
+        time: String,
+        duration: String,
+        platform: String,
+        link: String,
+        courseCode: String? = null,
+        scheduledDateEpochMs: Long = 0L,
+        context: Context? = null
+    ) {
+        repository.scheduleMeeting(
+            title = title,
+            description = description,
+            date = date,
+            time = time,
+            duration = duration,
+            platform = platform,
+            link = link,
+            courseCode = courseCode,
+            scheduledDateEpochMs = scheduledDateEpochMs,
+            context = context,
+            scope = viewModelScope
+        )
+        showNotification("Mkutano '$title' umeratibiwa na arifa ya FCM imetumwa!", false)
+    }
+
+    // Backwards-compatible overload
+    fun scheduleMeeting(
+        title: String,
+        description: String,
+        time: String,
+        duration: String,
+        platform: String,
+        link: String,
+        context: Context? = null
+    ) {
+        scheduleMeeting(
+            title = title,
+            description = description,
+            date = "Leo",
+            time = time,
+            duration = duration,
+            platform = platform,
+            link = link,
+            courseCode = null,
+            scheduledDateEpochMs = 0L,
+            context = context
+        )
+    }
+
+    fun deleteMeeting(meetingId: String) {
+        repository.deleteMeeting(meetingId, viewModelScope)
+        showNotification("Mkutano umefutwa.", false)
+    }
+
+    fun saveMeetingTranscript(
+        meetingId: String,
+        meetingTitle: String,
+        courseCode: String,
+        text: String,
+        isSummary: Boolean = false,
+        language: String = "sw"
+    ) {
+        repository.saveMeetingTranscript(
+            meetingId = meetingId,
+            meetingTitle = meetingTitle,
+            courseCode = courseCode,
+            text = text,
+            isSummary = isSummary,
+            language = language,
+            scope = viewModelScope
+        )
+        showNotification("Nakala ya mazungumzo ya mkutano imehifadhiwa Firestore!", false)
+    }
+
+    fun deleteMeetingTranscript(transcriptId: String) {
+        repository.deleteMeetingTranscript(transcriptId, viewModelScope)
+        showNotification("Nakala ya mkutano imefutwa.", false)
+    }
+
+    fun toggleMeetingLive(meetingId: String, isLive: Boolean) {
+        repository.toggleMeetingLive(meetingId, isLive, viewModelScope)
+        showNotification(if (isLive) "Mkutano sasa uko LIVE kwa wanafunzi!" else "Hali ya Live imesitishwa.", false)
+    }
+
+    fun toggleMeetingCompleted(meetingId: String, isCompleted: Boolean) {
+        repository.toggleMeetingCompleted(meetingId, isCompleted, viewModelScope)
+        showNotification(if (isCompleted) "Mkutano umetiwa alama kuwa umekamilika." else "Mkutano umerudishwa kwenye ratiba.", false)
+    }
+
+    fun updateStudentStatus(studentId: String, newStatus: StudentStatus) {
+        repository.updateStudentStatus(studentId, newStatus)
+        showNotification("Hali ya mwanafunzi imebadilishwa.", false)
+    }
+
+    fun removeStudent(studentId: String) {
+        val (success, message) = repository.removeStudent(studentId)
+        showNotification(message, !success)
+    }
+
+    fun assignCoAdmin(studentId: String) {
+        val (success, message) = repository.assignCoAdmin(studentId)
+        showNotification(message, !success)
+    }
+
+    fun removeCoAdmin(studentId: String) {
+        val (success, message) = repository.removeCoAdmin(studentId)
+        showNotification(message, !success)
+    }
+
+    fun toggleStudentCR(studentId: String) {
+        repository.toggleStudentCR(studentId)
+        showNotification("Cheo cha Class Representative kimesasishwa.", false)
+    }
+
+    fun addStudent(name: String, email: String, regNo: String, year: Int) {
+        repository.addStudent(name, email, regNo, year)
+        showNotification("Mwanafunzi wa SUZA ($regNo) ameongezwa darasani.", false)
+    }
+
+    fun updateClassPasscode(newCode: String) {
+        repository.updateClassPasscode(newCode)
+        showNotification("Kodi ya darasa imesasishwa kuwa: $newCode", false)
+    }
+
+    fun postAnnouncement(title: String, content: String, isUrgent: Boolean, context: Context? = null) {
+        repository.postAnnouncement(title, content, isUrgent, context)
+        showNotification("Tangazo limetumwa kwa darasa zima na arifa ya FCM imetumwa!", false)
+    }
+
+    fun deleteAnnouncement(id: String) {
+        repository.deleteAnnouncement(id)
+        showNotification("Tangazo limefutwa.", false)
+    }
+
+    // --- Timetable Editing Methods ---
+
+    fun updateTimetableSlot(slot: TimetableSlot) {
+        updateTimetableSlot(
+            slotId = slot.id,
+            courseCode = slot.courseCode,
+            courseName = slot.courseName,
+            venue = slot.venue,
+            timeSlot = slot.timeSlot,
+            lecturer = slot.lecturer,
+            dayOfWeek = slot.dayOfWeek
+        )
+    }
+
+    fun updateTimetableSlot(
+        slotId: String,
+        courseCode: String,
+        courseName: String,
+        venue: String,
+        timeSlot: String,
+        lecturer: String,
+        dayOfWeek: String
+    ) {
+        repository.updateTimetableSlot(slotId, courseCode, courseName, venue, timeSlot, lecturer, dayOfWeek)
+        showNotification("Ratiba ya somo $courseCode ($dayOfWeek) imesasishwa kikamilifu!", false)
+    }
+
+    fun addTimetableSlot(slot: TimetableSlot) {
+        addTimetableSlot(
+            courseCode = slot.courseCode,
+            courseName = slot.courseName,
+            venue = slot.venue,
+            timeSlot = slot.timeSlot,
+            lecturer = slot.lecturer,
+            dayOfWeek = slot.dayOfWeek
+        )
+    }
+
+    fun addTimetableSlot(
+        courseCode: String,
+        courseName: String,
+        venue: String,
+        timeSlot: String,
+        lecturer: String,
+        dayOfWeek: String
+    ) {
+        repository.addTimetableSlot(courseCode, courseName, venue, timeSlot, lecturer, dayOfWeek)
+        showNotification("Kipindi kipya cha $courseCode kimeongezwa kwenye ratiba!", false)
+    }
+
+    fun deleteTimetableSlot(slotId: String) {
+        repository.deleteTimetableSlot(slotId)
+        showNotification("Kipindi kimeondolewa kwenye ratiba.", false)
+    }
+
+    // --- Offline Capabilities & Local Caching ---
+
+    fun toggleOfflineMode() {
+        repository.toggleOfflineMode(viewModelScope)
+        val isOff = repository.isOfflineMode.value
+        if (isOff) {
+            showNotification("Uko kwenye Hali ya Nje ya Mtandao (Offline Cache). Unaweza kusoma data zilizohifadhiwa.", false)
+        } else {
+            showNotification("Uko Mtandaoni (Online). Usawazishaji wa data zilizobadilika unafanyika...", false)
+        }
+    }
+
+    fun syncOfflineData() {
+        repository.syncOfflineData(viewModelScope)
+        showNotification("Usawazishaji na SQLite Room Database unafanyika...", false)
+    }
+
+    fun addCourseSubject(
+        semesterId: String,
+        code: String,
+        name: String,
+        lecturer: String,
+        credits: Int,
+        desc: String,
+        colorHex: Long = 0xFF4338CA
+    ) {
+        repository.addCourseSubject(semesterId, code, name, lecturer, credits, desc, colorHex, viewModelScope)
+        showNotification("Somo jipya $code limeongezwa kikamilifu kwenye $semesterId!", false)
+    }
+
+    fun updateCourseSubject(
+        courseId: String,
+        semesterId: String,
+        code: String,
+        name: String,
+        lecturer: String,
+        credits: Int,
+        desc: String,
+        colorHex: Long? = null
+    ) {
+        repository.updateCourseSubject(courseId, semesterId, code, name, lecturer, credits, desc, colorHex, viewModelScope)
+        showNotification("Marekebisho ya somo $code yamehifadhiwa kikamilifu!", false)
+    }
+
+    fun deleteCourseSubject(courseId: String) {
+        val course = courses.value.find { it.id == courseId }
+        repository.deleteCourseSubject(courseId, viewModelScope)
+        showNotification("Somo ${course?.code ?: courseId} limefutwa darasani.", false)
+    }
+
+    fun verifyAdminPin(enteredPin: String): Boolean {
+        val trimmed = enteredPin.trim()
+        val currentPin = adminPin.value.trim()
+        // Super Admin role automatically bypasses, otherwise verify against configured admin PIN
+        if (currentUser.value?.role == UserRole.SUPER_ADMIN) return true
+        return currentPin.isNotEmpty() && trimmed == currentPin
+    }
+
+    fun updateAdminPin(newPin: String) {
+        if (newPin.isNotBlank()) {
+            repository.updateAdminPin(newPin)
+            showNotification("PIN mpya ya Admin imehifadhiwa salama!", false)
+        }
+    }
+
+    fun toggleSemesterVisibility(semesterId: String) {
+        repository.toggleSemesterVisibility(semesterId)
+        val sem = semesters.value.find { it.id == semesterId }
+        val statusText = if (sem?.isVisible == true) "imefichwa (Hidden)" else "inaonekana kwa wote (Visible)"
+        showNotification("Hali ya muhula $semesterId: $statusText", false)
+    }
+
+    fun updateSemesterDetails(semesterId: String, titleSwahili: String, titleEnglish: String, description: String) {
+        repository.updateSemesterDetails(semesterId, titleSwahili, titleEnglish, description)
+        showNotification("Taarifa za muhula $semesterId zimehifadhiwa kikamilifu!", false)
+    }
+
+    // --- Security Gate Validation Methods ---
+
+    fun isSemesterUnlocked(semesterId: String): Boolean {
+        val userRole = currentUser.value?.role
+        // Super Admin, Co-Admin and Class Representatives always have full access
+        if (userRole?.isAdmin == true || userRole == UserRole.CR) return true
+        // Year 1 Semester 1 is accessible to all students by default
+        if (semesterId == "Y1S1") return true
+        return _unlockedSemesters.value.contains(semesterId)
+    }
+
+    fun unlockSemester(semesterId: String, enteredCode: String): Boolean {
+        val trimmed = enteredCode.trim().uppercase()
+        val currentCode = classAccessCode.value.trim().uppercase()
+
+        // Validates against dynamically managed class access code or semester identifier
+        val isValid = (currentCode.isNotEmpty() && trimmed == currentCode) ||
+                trimmed == "SEM$semesterId".uppercase()
+
+        if (isValid) {
+            _unlockedSemesters.value = _unlockedSemesters.value + semesterId
+            showNotification("Muhula $semesterId umefunguliwa kikamilifu!", false)
+            return true
+        }
+        return false
+    }
+
+    fun unlockDiscussion(enteredCode: String): Boolean {
+        val trimmed = enteredCode.trim().uppercase()
+        val currentCode = classAccessCode.value.trim().uppercase()
+
+        val isValid = currentCode.isNotEmpty() && trimmed == currentCode
+
+        if (isValid) {
+            _isDiscussionUnlocked.value = true
+            showNotification("Chumba cha majadiliano kimefunguliwa!", false)
+            return true
+        }
+        return false
+    }
+
+    fun validatePrivateContentPin(enteredPin: String): Boolean {
+        val trimmed = enteredPin.trim()
+        val currentAdminPin = repository.adminPin.value.trim()
+
+        if (currentUser.value?.role?.isAdmin == true) {
+            _isPrivateContentUnlocked.value = true
+            return true
+        }
+
+        val isValid = trimmed.isNotEmpty() && currentAdminPin.isNotEmpty() && trimmed == currentAdminPin
+
+        if (isValid) {
+            _isPrivateContentUnlocked.value = true
+            showNotification("Uthibitisho wa PIN umefaulu! Maudhui ya ndani yamefunguliwa.", false)
+            return true
+        }
+        return false
+    }
+
+    fun unlockPrivateContentAsAdmin() {
+        if (currentUser.value?.role?.isAdmin == true) {
+            _isPrivateContentUnlocked.value = true
+            showNotification("Umeingia kama Admin: Maudhui ya ndani yamefunguliwa.", false)
+        }
+    }
+
+    fun lockPrivateContent() {
+        _isPrivateContentUnlocked.value = false
+        showNotification("Maudhui ya ndani yamefungwa kwa usalama.", false)
+    }
+
+    fun toggleDiscussionPinProtection(enable: Boolean) {
+        _isDiscussionProtectedWithPin.value = enable
+        if (enable) {
+            _isDiscussionUnlocked.value = false
+            showNotification("Chumba cha majadiliano sasa kimelindwa kwa PIN ya usalama.", false)
+        } else {
+            _isDiscussionUnlocked.value = true
+            showNotification("Ulinzi wa PIN kwenye majadiliano umezimwa.", false)
+        }
+    }
+
+    // --- Room Database Material Insertion ---
+
+    fun insertStudyMaterialToRoom(
+        context: Context,
+        semesterId: String,
+        subjectId: String,
+        title: String,
+        description: String,
+        type: MaterialType,
+        urlOrPath: String,
+        isFacultyOnly: Boolean = false,
+        fileSizeMb: Double = 18.5,
+        isCompressed: Boolean = false,
+        compressionSavingsPercent: Int = 0,
+        localCachePath: String? = null,
+        onSuccess: () -> Unit = {}
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val user = currentUser.value
+            val isOffline = isOfflineMode.value
+            val authorName = user?.name ?: "Mwanachama"
+            val authorRole = user?.role?.name ?: "STUDENT"
+            val materialId = "room_${UUID.randomUUID().toString().take(8)}"
+            val timeString = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date())
+
+            val entity = StudyMaterialEntity(
+                materialId = materialId,
+                subjectId = subjectId,
+                semesterId = semesterId,
+                title = title,
+                description = description,
+                type = type.name,
+                urlOrPath = urlOrPath,
+                authorName = authorName,
+                authorRole = authorRole,
+                uploadedAt = timeString,
+                isApproved = true,
+                viewsCount = 1,
+                isBookmarked = false,
+                isFacultyOnly = isFacultyOnly,
+                isSyncPending = isOffline,
+                syncStatus = if (isOffline) "PENDING_SYNC" else "SYNCED",
+                fileSizeMb = fileSizeMb,
+                isCompressed = isCompressed,
+                compressionSavingsPercent = compressionSavingsPercent,
+                localCachePath = localCachePath
+            )
+
+            try {
+                ClassroomDatabase.getInstance(context).academicHierarchyDao().insertMaterial(entity)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+
+            // Sync with in-memory repository to guarantee instant reactive UI updates and dispatch FCM push
+            repository.addMaterial(
+                courseId = subjectId,
+                semesterId = semesterId,
+                title = title,
+                description = description,
+                type = type,
+                urlOrPath = urlOrPath,
+                isFacultyOnly = isFacultyOnly,
+                fileSizeMb = fileSizeMb,
+                isCompressed = isCompressed,
+                compressionSavingsPercent = compressionSavingsPercent,
+                localCachePath = localCachePath,
+                scope = viewModelScope,
+                context = context
+            )
+
+            launch(Dispatchers.Main) {
+                val compressMsg = if (isCompressed) " (Imebanwa kwa $compressionSavingsPercent%)" else ""
+                val syncStatusMsg = if (isOffline) " [Offline Cache - Inasubiri Mtandao]" else " [Imesawazishwa]"
+                showNotification("Nyenzo '$title'$compressMsg$syncStatusMsg imehifadhiwa na arifa ya FCM imetumwa!", false)
+                onSuccess()
+            }
+        }
+    }
+
+    // --- Firebase Cloud Messaging (FCM) Notification Center Methods ---
+
+    fun markNotificationRead(id: String) {
+        repository.markNotificationRead(id)
+    }
+
+    fun markAllNotificationsRead() {
+        repository.markAllNotificationsRead()
+        showNotification("Arifa zote zimetiwa alama ya kusomwa.", false)
+    }
+
+    fun clearAllNotifications() {
+        repository.clearAllNotifications()
+        showNotification("Kituo cha arifa kimesafishwa.", false)
+    }
+}
+

@@ -1,0 +1,35 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isSuper() {
+      return isAuthenticated() && request.auth.token.superadmin == true;
+    }
+
+    function isStaff() {
+      return isAuthenticated() && (request.auth.token.admin == true || request.auth.token.superadmin == true);
+    }
+
+    // --- ACADEMIC STUDY MATERIALS ---
+    match /academic_materials/{semesterId}/{subjectId}/{fileName} {
+      allow read: if isStaff() || (
+        isAuthenticated()
+        && request.auth.token.device != null
+      );
+      allow write: if isStaff();
+      allow delete: if isSuper();
+    }
+
+    // --- AVATARS ---
+    match /avatars/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated()
+        && request.auth.uid == userId
+        && request.resource.size < 1 * 1024 * 1024 // Max 1MB
+        && request.resource.contentType.matches('image/.*');
+    }
+  }
+}
