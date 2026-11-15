@@ -15,6 +15,7 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -258,8 +259,11 @@ class ClassroomRepository(
                 val firestore = getConfiguredFirestore()
                 val hardwareDeviceId = secureStorage?.getOrCreateDeviceId() ?: _deviceDeviceId.value
 
-                // Read user document from named Firestore database
-                val userDoc = firestore.collection("users").document(firebaseUser.uid).get().await()
+                // Read fresh user document directly from Firestore server to avoid stale cache after approval
+                val userDoc = firestore.collection("users")
+                    .document(firebaseUser.uid)
+                    .get(Source.SERVER)
+                    .await()
                 if (!userDoc.exists() && !isSuper && !isAdmin) {
                     val userEmail = (firebaseUser.email ?: trimmedEmail).lowercase()
                     val fallbackPayload = mapOf(
@@ -281,22 +285,22 @@ class ClassroomRepository(
                     )
                 }
 
-                val roleStr = userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student"
-                val statusStr = userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending"
-                val boundDeviceId = userDoc.getString("device_id") ?: ""
+                val roleStr = (userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student").trim().lowercase()
+                val statusStr = (userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending").trim().lowercase()
+                val boundDeviceId = (userDoc.getString("device_id") ?: "").trim()
                 val name = userDoc.getString("name") ?: firebaseUser.displayName ?: "Mwanachama wa Darasa"
                 val regNo = userDoc.getString("reg_no") ?: "AHP/22/---"
                 val year = userDoc.getLong("year")?.toInt() ?: 1
                 val avatarId = userDoc.getString("avatar_id") ?: "avatar_cow"
 
-                val assignedRole = when (roleStr.lowercase()) {
-                    "superadmin" -> UserRole.SUPER_ADMIN
-                    "admin", "coadmin", "co_admin" -> UserRole.ADMIN
+                val assignedRole = when (roleStr) {
+                    "superadmin", "super_admin", "super admin" -> UserRole.SUPER_ADMIN
+                    "admin", "coadmin", "co_admin", "co-admin" -> UserRole.ADMIN
                     "cr" -> UserRole.CR
                     else -> UserRole.STUDENT
                 }
 
-                val currentStatus = when (statusStr.lowercase()) {
+                val currentStatus = when (statusStr) {
                     "approved", "active" -> StudentStatus.ACTIVE
                     "blocked" -> StudentStatus.BLOCKED
                     else -> StudentStatus.PENDING
@@ -370,7 +374,9 @@ class ClassroomRepository(
                 )
 
                 if (assignedRole.isAdmin) {
-                    refreshUsersFromFirestore(firestore)
+                    CoroutineScope(Dispatchers.IO).launch {
+                        refreshUsersFromFirestore(firestore)
+                    }
                 }
 
                 logAudit("USER_LOGIN", user.id, "Mtumiaji ameingia kikamilifu (${user.role.name})")
