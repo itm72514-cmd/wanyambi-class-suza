@@ -32,22 +32,32 @@ private val LightColorScheme = lightColorScheme(
     primary = IndigoPrimary,
     onPrimary = Color.White,
     primaryContainer = IndigoContainer,
-    onPrimaryContainer = IndigoPrimary,
+    onPrimaryContainer = AcademicNavyDark,
     secondary = EmeraldAccent,
     onSecondary = Color.White,
     secondaryContainer = EmeraldContainer,
     onSecondaryContainer = Color(0xFF064E3B),
     tertiary = AmberGold,
+    onTertiary = Color.White,
+    tertiaryContainer = AmberContainer,
+    onTertiaryContainer = Color(0xFF78350F),
     background = BackgroundLight,
-    surface = SurfaceLight,
-    surfaceVariant = SurfaceVariantLight,
     onBackground = TextPrimaryDark,
-    onSurface = TextPrimaryDark
+    surface = SurfaceLight,
+    onSurface = TextPrimaryDark,
+    surfaceVariant = SurfaceVariantLight,
+    onSurfaceVariant = TextSecondaryDark,
+    outline = Color(0xFF94A3B8),
+    outlineVariant = Color(0xFFCBD5E1),
+    error = RoseAccent,
+    onError = Color.White,
+    errorContainer = RoseContainer,
+    onErrorContainer = Color(0xFF881337)
 )
 
 @Composable
 fun MyApplicationTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = false,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

@@ -75,6 +75,38 @@ fun AuthScreen(
     val focusManager = LocalFocusManager.current
     val scrollState = rememberScrollState()
 
+    val loginFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = TextPrimaryDark,
+        unfocusedTextColor = TextPrimaryDark,
+        focusedContainerColor = Color(0xFFF8FAFC),
+        unfocusedContainerColor = Color(0xFFF8FAFC),
+        focusedBorderColor = IndigoPrimary,
+        unfocusedBorderColor = Color(0xFF94A3B8),
+        focusedLabelColor = IndigoPrimary,
+        unfocusedLabelColor = TextSecondaryDark,
+        focusedPlaceholderColor = Color(0xFF64748B),
+        unfocusedPlaceholderColor = Color(0xFF64748B),
+        focusedTrailingIconColor = IndigoPrimary,
+        unfocusedTrailingIconColor = TextSecondaryDark,
+        cursorColor = IndigoPrimary
+    )
+
+    val registerFieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = TextPrimaryDark,
+        unfocusedTextColor = TextPrimaryDark,
+        focusedContainerColor = Color(0xFFF8FAFC),
+        unfocusedContainerColor = Color(0xFFF8FAFC),
+        focusedBorderColor = EmeraldAccent,
+        unfocusedBorderColor = Color(0xFF94A3B8),
+        focusedLabelColor = EmeraldAccent,
+        unfocusedLabelColor = TextSecondaryDark,
+        focusedPlaceholderColor = Color(0xFF64748B),
+        unfocusedPlaceholderColor = Color(0xFF64748B),
+        focusedTrailingIconColor = EmeraldAccent,
+        unfocusedTrailingIconColor = TextSecondaryDark,
+        cursorColor = EmeraldAccent
+    )
+
     // Avatar Presets for Animal Health and Production
     val animalAvatars = listOf(
         Pair("avatar_cow", "Ng'ombe (Bovine)"),
@@ -105,6 +137,7 @@ fun AuthScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .verticalScroll(scrollState)
                 .padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -328,6 +361,7 @@ fun AuthScreen(
                             keyboardActions = KeyboardActions(
                                 onNext = { focusManager.moveFocus(FocusDirection.Down) }
                             ),
+                            colors = loginFieldColors,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_email_input")
@@ -376,6 +410,7 @@ fun AuthScreen(
                                     }
                                 }
                             ),
+                            colors = loginFieldColors,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_password_input")
@@ -454,73 +489,6 @@ fun AuthScreen(
                                 Text("Ingia Darasani", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                             }
                         }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 4.dp),
-                            color = Color(0xFFE2E8F0)
-                        )
-
-                        Text(
-                            text = "Au ingia haraka kwa majaribio (Preview):",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = TextSecondaryDark,
-                                textAlign = TextAlign.Center
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.switchRole(com.example.data.model.UserRole.STUDENT)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("demo_student_btn")
-                            ) {
-                                Icon(
-                                    Icons.Default.School,
-                                    contentDescription = null,
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "Mwanafunzi",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = IndigoPrimary
-                                )
-                            }
-
-                            OutlinedButton(
-                                onClick = {
-                                    viewModel.switchRole(com.example.data.model.UserRole.ADMIN)
-                                },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("demo_admin_btn")
-                            ) {
-                                Icon(
-                                    Icons.Default.AdminPanelSettings,
-                                    contentDescription = null,
-                                    tint = EmeraldAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "Mwalimu / Admin",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = EmeraldAccent
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -563,6 +531,7 @@ fun AuthScreen(
                                 capitalization = KeyboardCapitalization.Words,
                                 imeAction = ImeAction.Next
                             ),
+                            colors = registerFieldColors,
                             modifier = Modifier.fillMaxWidth().testTag("reg_name_input")
                         )
 
@@ -578,6 +547,7 @@ fun AuthScreen(
                                 capitalization = KeyboardCapitalization.Characters,
                                 imeAction = ImeAction.Next
                             ),
+                            colors = registerFieldColors,
                             modifier = Modifier.fillMaxWidth().testTag("reg_number_input")
                         )
 
@@ -593,6 +563,7 @@ fun AuthScreen(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next
                             ),
+                            colors = registerFieldColors,
                             modifier = Modifier.fillMaxWidth().testTag("reg_email_input")
                         )
 
@@ -600,7 +571,10 @@ fun AuthScreen(
                         Column {
                             Text(
                                 text = "Mwaka wa Masomo:",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimaryDark
+                                )
                             )
                             Row(
                                 modifier = Modifier
@@ -641,12 +615,19 @@ fun AuthScreen(
                                 IconButton(onClick = { showRegPassword = !showRegPassword }) {
                                     Icon(
                                         imageVector = if (showRegPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = null
+                                        contentDescription = if (showRegPassword) "Ficha Nenosiri" else "Onyesha Nenosiri"
                                     )
                                 }
                             },
                             singleLine = true,
                             visualTransformation = if (showRegPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Next
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            ),
                             supportingText = {
                                 val len = regPassword.length
                                 Text(
@@ -655,6 +636,7 @@ fun AuthScreen(
                                     fontSize = 11.sp
                                 )
                             },
+                            colors = registerFieldColors,
                             modifier = Modifier.fillMaxWidth().testTag("reg_password_input")
                         )
 
@@ -664,15 +646,44 @@ fun AuthScreen(
                             onValueChange = { regConfirmPassword = it; errorMessage = null },
                             label = { Text("Thibitisha Nenosiri") },
                             leadingIcon = { Icon(Icons.Default.LockReset, contentDescription = null, tint = EmeraldAccent) },
+                            trailingIcon = {
+                                IconButton(onClick = { showRegPassword = !showRegPassword }) {
+                                    Icon(
+                                        imageVector = if (showRegPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showRegPassword) "Ficha Nenosiri" else "Onyesha Nenosiri"
+                                    )
+                                }
+                            },
                             singleLine = true,
                             visualTransformation = if (showRegPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            keyboardActions = KeyboardActions(
+                                onDone = { focusManager.clearFocus() }
+                            ),
+                            supportingText = {
+                                if (regConfirmPassword.isNotEmpty()) {
+                                    val matches = regPassword.trim() == regConfirmPassword.trim()
+                                    Text(
+                                        text = if (matches) "Manenosiri yanafanana" else "Manenosiri bado hayafanani",
+                                        color = if (matches) EmeraldAccent else RoseAccent,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            },
+                            colors = registerFieldColors,
                             modifier = Modifier.fillMaxWidth().testTag("reg_confirm_password_input")
                         )
 
                         // Avatar Selection
                         Text(
                             text = "Chagua Picha ya Mnyama / Avatar:",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimaryDark
+                            )
                         )
 
                         LazyVerticalGrid(
@@ -734,6 +745,29 @@ fun AuthScreen(
                                 color = TextPrimaryDark,
                                 lineHeight = 16.sp
                             )
+                        }
+
+                        // Inline error message near the submit button so user doesn't miss it when scrolled down
+                        errorMessage?.let { err ->
+                            Surface(
+                                color = RoseContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = err,
+                                        color = RoseAccent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
 
                         // Register Submit Button
@@ -840,6 +874,7 @@ fun AuthScreen(
                         placeholder = { Text("mwanafunzi@wanyambiclass.ac.tz") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        colors = loginFieldColors,
                         modifier = Modifier.fillMaxWidth().testTag("forgot_pass_email_input")
                     )
 

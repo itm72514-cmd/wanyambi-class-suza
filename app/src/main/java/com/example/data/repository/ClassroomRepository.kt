@@ -372,7 +372,7 @@ class ClassroomRepository(
         consentGiven: Boolean = true
     ): Pair<AuthResultType, String> = withContext(Dispatchers.IO) {
         val trimmedName = name.trim()
-        val trimmedEmail = email.trim()
+        val trimmedEmail = email.trim().lowercase()
         val trimmedReg = regNumber.trim()
         val trimmedPass = password.trim()
 
