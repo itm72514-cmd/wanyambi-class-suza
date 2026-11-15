@@ -54,7 +54,12 @@ class ClassroomViewModel(
     val fcmToken = repository.fcmToken
     val studentProfile = repository.studentProfile
 
-    val firestoreRepository by lazy { FirestoreClassroomRepository() }
+    private var boundFirestoreRepository: FirestoreClassroomRepository? = null
+
+    val firestoreRepository: FirestoreClassroomRepository
+        get() = boundFirestoreRepository ?: FirestoreClassroomRepository(
+            customFirestore = repository.getConfiguredFirestore()
+        ).also { boundFirestoreRepository = it }
 
     fun initFirestore() {
         repository.bindFirestoreRepository(firestoreRepository)
@@ -64,8 +69,14 @@ class ClassroomViewModel(
         get() = networkSyncMonitor?.isOnline ?: MutableStateFlow(true).asStateFlow()
 
     fun initDatabase(context: Context) {
+        repository.attachContext(context)
         val db = ClassroomDatabase.getInstance(context)
         repository.bindRoomDatabase(db.academicHierarchyDao(), viewModelScope)
+
+        if (boundFirestoreRepository == null) {
+            boundFirestoreRepository = FirestoreClassroomRepository(context)
+            repository.bindFirestoreRepository(boundFirestoreRepository!!)
+        }
 
         // Retrieve and initialize FCM push token
         repository.refreshFcmToken(context)
@@ -76,6 +87,18 @@ class ClassroomViewModel(
                 repository.syncOfflineData(viewModelScope)
             }
             networkSyncMonitor = monitor
+        }
+    }
+
+    companion object {
+        fun provideFactory(context: Context): androidx.lifecycle.ViewModelProvider.Factory {
+            val appContext = context.applicationContext
+            return object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return ClassroomViewModel(ClassroomRepository(appContext)) as T
+                }
+            }
         }
     }
 

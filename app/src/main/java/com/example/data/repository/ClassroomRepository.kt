@@ -1,27 +1,30 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.util.Log
+import com.example.R
 import com.example.data.local.EncryptedFileStorage
 import com.example.data.local.SecureStorageManager
 import com.example.data.local.dao.AcademicHierarchyDao
 import com.example.data.model.*
 import com.example.data.service.FcmNotificationManager
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.Query
-import com.google.firebase.firestore.firestore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
-import android.util.Log
+import kotlinx.coroutines.withTimeout
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -33,19 +36,26 @@ import java.util.UUID
  * 
  * Zero-Trust Security Architecture:
  * - Powered by Firebase Authentication (Email/Password)
- * - Server-enforced Custom Claims (superadmin, admin)
+ * - Server-enforced Custom Claims & verified Firestore user roles
  * - Hardware UUID device binding via SecureStorageManager (EncryptedSharedPreferences)
  * - Hardware-backed AES-256-GCM encrypted offline storage via EncryptedFileStorage
  * - Strict generic error responses to prevent account enumeration
  * - No hardcoded passwords, PINs, or passcodes
  */
 class ClassroomRepository(
-    private val context: Context? = null
+    context: Context? = null,
+    private val customFirestore: FirebaseFirestore? = null,
+    private val databaseIdOverride: String? = null
 ) {
 
     val fcmNotifications = FcmNotificationManager.notifications
     val unreadNotificationsCount = FcmNotificationManager.unreadCount
     val fcmToken = FcmNotificationManager.fcmToken
+
+    private var appContext: Context? = context?.applicationContext
+    private var configuredDatabaseId: String? = databaseIdOverride
+        ?: appContext?.getString(R.string.firestore_database_id)
+    private var cachedFirestore: FirebaseFirestore? = customFirestore
 
     private var roomRepo: RoomAcademicRepository? = null
     var firestoreRepo: FirestoreClassroomRepository? = null
@@ -55,16 +65,41 @@ class ClassroomRepository(
         try { Firebase.auth } catch (e: Exception) { FirebaseAuth.getInstance() }
     }
 
-    private val db: FirebaseFirestore by lazy {
-        try { Firebase.firestore } catch (e: Exception) { FirebaseFirestore.getInstance() }
+    private var secureStorage: SecureStorageManager? =
+        appContext?.let { SecureStorageManager.getInstance(it) }
+
+    private var encryptedStorage: EncryptedFileStorage? =
+        appContext?.let { EncryptedFileStorage(it) }
+
+    fun attachContext(context: Context) {
+        val applicationCtx = context.applicationContext
+        appContext = applicationCtx
+        if (configuredDatabaseId.isNullOrBlank()) {
+            configuredDatabaseId = applicationCtx.getString(R.string.firestore_database_id)
+        }
+        if (secureStorage == null) {
+            secureStorage = SecureStorageManager.getInstance(applicationCtx)
+        }
+        if (encryptedStorage == null) {
+            encryptedStorage = EncryptedFileStorage(applicationCtx)
+        }
+        val persistedDeviceId = secureStorage?.getOrCreateDeviceId()
+        if (!persistedDeviceId.isNullOrBlank()) {
+            _deviceDeviceId.value = persistedDeviceId
+            _studentProfile.value = _studentProfile.value.copy(deviceId = persistedDeviceId)
+        }
     }
 
-    private val secureStorage: SecureStorageManager? by lazy {
-        context?.let { SecureStorageManager.getInstance(it) }
-    }
-
-    private val encryptedStorage: EncryptedFileStorage? by lazy {
-        context?.let { EncryptedFileStorage(it) }
+    fun getConfiguredFirestore(): FirebaseFirestore {
+        cachedFirestore?.let { return it }
+        val dbId = configuredDatabaseId
+            ?: appContext?.getString(R.string.firestore_database_id)
+        if (dbId.isNullOrBlank()) {
+            throw IllegalStateException("Firestore database ID haijawekwa. Hakikisha attachContext(context) imeitwa.")
+        }
+        return FirebaseFirestore.getInstance(dbId).also {
+            cachedFirestore = it
+        }
     }
 
     private val _currentUser = MutableStateFlow<CurrentUser?>(null)
@@ -200,116 +235,159 @@ class ClassroomRepository(
         }
 
         try {
-            val authResult = auth.signInWithEmailAndPassword(trimmedEmail, trimmedPass).await()
-            val firebaseUser = authResult.user ?: return@withContext Pair(
-                AuthResultType.INVALID_CREDENTIALS,
-                "Barua pepe au nenosiri si sahihi."
-            )
-
-            // Check email verification
-            if (!firebaseUser.isEmailVerified) {
-                return@withContext Pair(
-                    AuthResultType.EMAIL_NOT_VERIFIED,
-                    "Tafadhali thibitisha barua pepe yako kwanza kwa kubofya kiungo tulichokutumia kwenye barua pepe yako."
+            return@withContext withTimeout(20_000L) {
+                val authResult = auth.signInWithEmailAndPassword(trimmedEmail, trimmedPass).await()
+                val firebaseUser = authResult.user ?: return@withTimeout Pair(
+                    AuthResultType.INVALID_CREDENTIALS,
+                    "Barua pepe au nenosiri si sahihi."
                 )
-            }
 
-            // Retrieve custom claims
-            val tokenResult = firebaseUser.getIdToken(true).await()
-            val isSuper = tokenResult.claims["superadmin"] == true
-            val isAdmin = tokenResult.claims["admin"] == true || isSuper
-
-            // Read user document from Firestore
-            val userDoc = db.collection("users").document(firebaseUser.uid).get().await()
-            val roleStr = userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student"
-            val statusStr = userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending"
-            val boundDeviceId = userDoc.getString("device_id") ?: ""
-            val name = userDoc.getString("name") ?: firebaseUser.displayName ?: "Mwanachama wa Darasa"
-            val regNo = userDoc.getString("reg_no") ?: "AHP/22/---"
-            val year = userDoc.getLong("year")?.toInt() ?: 1
-            val avatarId = userDoc.getString("avatar_id") ?: "avatar_cow"
-
-            val assignedRole = when (roleStr.lowercase()) {
-                "superadmin" -> UserRole.SUPER_ADMIN
-                "admin", "coadmin", "co_admin" -> UserRole.ADMIN
-                "cr" -> UserRole.CR
-                else -> UserRole.STUDENT
-            }
-
-            val currentStatus = when (statusStr.lowercase()) {
-                "approved", "active" -> StudentStatus.ACTIVE
-                "blocked" -> StudentStatus.BLOCKED
-                else -> StudentStatus.PENDING
-            }
-
-            // Check account status
-            if (currentStatus == StudentStatus.PENDING && !assignedRole.isAdmin) {
-                return@withContext Pair(
-                    AuthResultType.ACCOUNT_PENDING,
-                    "Akaunti yako imesajiliwa na inasubiri kuidhinishwa na Msimamizi Mkuu (Admin). Utapata ufikiaji punde ikishathibitishwa."
-                )
-            }
-
-            if (currentStatus == StudentStatus.BLOCKED) {
-                logout()
-                return@withContext Pair(
-                    AuthResultType.ACCOUNT_BLOCKED,
-                    "Akaunti hii imesimamishwa na Uongozi wa Darasa. Wasiliana na Msimamizi Mkuu."
-                )
-            }
-
-            // Hardware Device Binding verification
-            val hardwareDeviceId = secureStorage?.getOrCreateDeviceId() ?: _deviceDeviceId.value
-            if (!assignedRole.isAdmin) {
-                if (boundDeviceId.isBlank()) {
-                    // First login - bind device
-                    db.collection("users").document(firebaseUser.uid).update(
-                        mapOf(
-                            "device_id" to hardwareDeviceId,
-                            "last_login_at" to System.currentTimeMillis()
-                        )
-                    ).await()
-                    logAudit("DEVICE_BOUND", firebaseUser.uid, "Kifaa kimefungamanishwa na akaunti: $hardwareDeviceId")
-                } else if (boundDeviceId != hardwareDeviceId) {
-                    logAudit("DEVICE_BINDING_VIOLATION", firebaseUser.uid, "Kifaa kisicho sahihi: $hardwareDeviceId vs $boundDeviceId")
-                    return@withContext Pair(
-                        AuthResultType.DEVICE_NOT_ALLOWED,
-                        "Akaunti hii imefungwa kwenye simu nyingine. Wasiliana na Admin kuweka upya kifaa chako."
+                // Check email verification
+                if (!firebaseUser.isEmailVerified) {
+                    return@withTimeout Pair(
+                        AuthResultType.EMAIL_NOT_VERIFIED,
+                        "Tafadhali thibitisha barua pepe yako kwanza kwa kubofya kiungo tulichokutumia kwenye Inbox au Spam."
                     )
                 }
+
+                // Retrieve custom claims
+                val tokenResult = firebaseUser.getIdToken(true).await()
+                val isSuper = tokenResult.claims["superadmin"] == true
+                val isAdmin = tokenResult.claims["admin"] == true || isSuper
+
+                val firestore = getConfiguredFirestore()
+                val hardwareDeviceId = secureStorage?.getOrCreateDeviceId() ?: _deviceDeviceId.value
+
+                // Read user document from named Firestore database
+                val userDoc = firestore.collection("users").document(firebaseUser.uid).get().await()
+                if (!userDoc.exists() && !isSuper && !isAdmin) {
+                    val userEmail = (firebaseUser.email ?: trimmedEmail).lowercase()
+                    val fallbackPayload = mapOf(
+                        "name" to (firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Mwanachama wa Wanyambi"),
+                        "email" to userEmail,
+                        "reg_no" to "AHP/SUZA",
+                        "year" to 1,
+                        "role" to "student",
+                        "status" to "pending",
+                        "device_id" to hardwareDeviceId,
+                        "avatar_id" to "avatar_cow",
+                        "registered_at" to System.currentTimeMillis()
+                    )
+                    firestore.collection("users").document(firebaseUser.uid).set(fallbackPayload).await()
+                    auth.signOut()
+                    return@withTimeout Pair(
+                        AuthResultType.ACCOUNT_PENDING,
+                        "Akaunti yako imesajiliwa na inasubiri kuidhinishwa na Msimamizi Mkuu (Admin). Utapata ufikiaji punde ikishathibitishwa."
+                    )
+                }
+
+                val roleStr = userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student"
+                val statusStr = userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending"
+                val boundDeviceId = userDoc.getString("device_id") ?: ""
+                val name = userDoc.getString("name") ?: firebaseUser.displayName ?: "Mwanachama wa Darasa"
+                val regNo = userDoc.getString("reg_no") ?: "AHP/22/---"
+                val year = userDoc.getLong("year")?.toInt() ?: 1
+                val avatarId = userDoc.getString("avatar_id") ?: "avatar_cow"
+
+                val assignedRole = when (roleStr.lowercase()) {
+                    "superadmin" -> UserRole.SUPER_ADMIN
+                    "admin", "coadmin", "co_admin" -> UserRole.ADMIN
+                    "cr" -> UserRole.CR
+                    else -> UserRole.STUDENT
+                }
+
+                val currentStatus = when (statusStr.lowercase()) {
+                    "approved", "active" -> StudentStatus.ACTIVE
+                    "blocked" -> StudentStatus.BLOCKED
+                    else -> StudentStatus.PENDING
+                }
+
+                // Check account status
+                if (currentStatus == StudentStatus.PENDING && !assignedRole.isAdmin) {
+                    return@withTimeout Pair(
+                        AuthResultType.ACCOUNT_PENDING,
+                        "Akaunti yako imesajiliwa na inasubiri kuidhinishwa na Msimamizi Mkuu (Admin). Utapata ufikiaji punde ikishathibitishwa."
+                    )
+                }
+
+                if (currentStatus == StudentStatus.BLOCKED) {
+                    logout()
+                    return@withTimeout Pair(
+                        AuthResultType.ACCOUNT_BLOCKED,
+                        "Akaunti hii imesimamishwa na Uongozi wa Darasa. Wasiliana na Msimamizi Mkuu."
+                    )
+                }
+
+                // Hardware Device Binding verification
+                if (!assignedRole.isAdmin) {
+                    if (boundDeviceId.isBlank()) {
+                        try {
+                            firestore.collection("users").document(firebaseUser.uid).update(
+                                mapOf(
+                                    "device_id" to hardwareDeviceId,
+                                    "last_login_at" to System.currentTimeMillis()
+                                )
+                            ).await()
+                            logAudit("DEVICE_BOUND", firebaseUser.uid, "Kifaa kimefungamanishwa na akaunti: $hardwareDeviceId")
+                        } catch (e: Exception) {
+                            Log.w("ClassroomRepository", "Device bind update skipped: ${e.message}")
+                        }
+                    } else if (boundDeviceId != hardwareDeviceId) {
+                        logAudit("DEVICE_BINDING_VIOLATION", firebaseUser.uid, "Kifaa kisicho sahihi: $hardwareDeviceId vs $boundDeviceId")
+                        return@withTimeout Pair(
+                            AuthResultType.DEVICE_NOT_ALLOWED,
+                            "Akaunti hii imefungwa kwenye simu nyingine. Wasiliana na Admin kuweka upya kifaa chako."
+                        )
+                    }
+                }
+
+                val user = CurrentUser(
+                    id = firebaseUser.uid,
+                    name = name,
+                    email = firebaseUser.email ?: trimmedEmail,
+                    regNumber = regNo,
+                    role = assignedRole,
+                    status = currentStatus,
+                    deviceId = hardwareDeviceId,
+                    isAuthenticated = true,
+                    isEmailVerified = firebaseUser.isEmailVerified,
+                    avatarId = avatarId,
+                    specialization = "Animal Health & Production"
+                )
+
+                _currentUser.value = user
+                secureStorage?.saveUserSession(user.id, roleStr, statusStr)
+                secureStorage?.setDeviceBound(true)
+
+                _studentProfile.value = _studentProfile.value.copy(
+                    id = user.id,
+                    name = user.name,
+                    regNumber = user.regNumber,
+                    email = user.email,
+                    academicYear = year,
+                    avatarId = avatarId,
+                    deviceId = hardwareDeviceId
+                )
+
+                if (assignedRole.isAdmin) {
+                    refreshUsersFromFirestore(firestore)
+                }
+
+                logAudit("USER_LOGIN", user.id, "Mtumiaji ameingia kikamilifu (${user.role.name})")
+                Pair(AuthResultType.SUCCESS, "Umefanikiwa kuingia kama ${user.name}!")
             }
-
-            val user = CurrentUser(
-                id = firebaseUser.uid,
-                name = name,
-                email = firebaseUser.email ?: trimmedEmail,
-                regNumber = regNo,
-                role = assignedRole,
-                status = currentStatus,
-                deviceId = hardwareDeviceId,
-                isAuthenticated = true,
-                isEmailVerified = firebaseUser.isEmailVerified,
-                avatarId = avatarId,
-                specialization = "Animal Health & Production"
+        } catch (e: TimeoutCancellationException) {
+            return@withContext Pair(
+                AuthResultType.FAILED,
+                "Mtandao uko taratibu sana. Tafadhali hakikisha una intaneti nzuri kisha jaribu tena."
             )
-
-            _currentUser.value = user
-            secureStorage?.saveUserSession(user.id, roleStr, statusStr)
-            secureStorage?.setDeviceBound(true)
-
-            _studentProfile.value = _studentProfile.value.copy(
-                id = user.id,
-                name = user.name,
-                regNumber = user.regNumber,
-                email = user.email,
-                academicYear = year,
-                avatarId = avatarId,
-                deviceId = hardwareDeviceId
+        } catch (e: FirebaseNetworkException) {
+            return@withContext Pair(
+                AuthResultType.FAILED,
+                "Hakuna muunganisho wa intaneti. Tafadhali washa data au Wi-Fi kisha jaribu tena."
             )
-
-            logAudit("USER_LOGIN", user.id, "Mtumiaji ameingia kikamilifu (${user.role.name})")
-            return@withContext Pair(AuthResultType.SUCCESS, "Umefanikiwa kuingia kama ${user.name}!")
         } catch (e: Exception) {
+            Log.w("ClassroomRepository", "loginWithFirebase failed: ${e.message}")
             // Always return generic error to prevent account enumeration
             return@withContext Pair(AuthResultType.INVALID_CREDENTIALS, "Barua pepe au nenosiri si sahihi.")
         }
@@ -389,37 +467,86 @@ class ClassroomRepository(
         }
 
         try {
-            val authResult = auth.createUserWithEmailAndPassword(trimmedEmail, trimmedPass).await()
-            val firebaseUser = authResult.user ?: return@withContext Pair(AuthResultType.FAILED, "Hitilafu ya kutengeneza akaunti.")
+            return@withContext withTimeout(20_000L) {
+                val firestore = getConfiguredFirestore()
+                val hardwareDeviceId = secureStorage?.getOrCreateDeviceId() ?: _deviceDeviceId.value
 
-            // Send verification email
-            firebaseUser.sendEmailVerification().await()
+                val firebaseUser = try {
+                    val authResult = auth.createUserWithEmailAndPassword(trimmedEmail, trimmedPass).await()
+                    authResult.user
+                } catch (collision: FirebaseAuthUserCollisionException) {
+                    // Recover gracefully if Firebase Auth account was created on an earlier attempt
+                    val signInResult = try {
+                        auth.signInWithEmailAndPassword(trimmedEmail, trimmedPass).await()
+                    } catch (_: Exception) {
+                        return@withTimeout Pair(
+                            AuthResultType.FAILED,
+                            "Barua pepe hii tayari imesajiliwa. Tafadhali nenda kwenye sehemu ya 'Ingia' au tumia 'Umesahau Nenosiri?'."
+                        )
+                    }
+                    val existingUser = signInResult.user
+                        ?: return@withTimeout Pair(
+                            AuthResultType.FAILED,
+                            "Barua pepe hii tayari imesajiliwa. Tafadhali tumia 'Ingia'."
+                        )
 
-            val hardwareDeviceId = secureStorage?.getOrCreateDeviceId() ?: _deviceDeviceId.value
+                    val existingDoc = firestore.collection("users").document(existingUser.uid).get().await()
+                    if (existingDoc.exists()) {
+                        auth.signOut()
+                        return@withTimeout Pair(
+                            AuthResultType.FAILED,
+                            "Barua pepe hii tayari imesajiliwa. Tafadhali nenda kwenye kichupo cha 'Ingia' kuingia darasani."
+                        )
+                    }
+                    existingUser
+                } ?: return@withTimeout Pair(AuthResultType.FAILED, "Hitilafu ya kutengeneza akaunti.")
 
-            // Store user document with pending status
-            val userPayload = mapOf(
-                "name" to trimmedName,
-                "email" to trimmedEmail,
-                "reg_no" to trimmedReg,
-                "year" to year,
-                "role" to "student",
-                "status" to "pending",
-                "device_id" to hardwareDeviceId,
-                "avatar_id" to avatarId,
-                "registered_at" to System.currentTimeMillis()
-            )
+                if (!firebaseUser.isEmailVerified) {
+                    try {
+                        firebaseUser.sendEmailVerification().await()
+                    } catch (mailEx: Exception) {
+                        Log.w("ClassroomRepository", "Verification email skipped: ${mailEx.message}")
+                    }
+                }
 
-            db.collection("users").document(firebaseUser.uid).set(userPayload).await()
+                // Store user document with pending status using canonical Firebase email
+                val userPayload = mapOf(
+                    "name" to trimmedName,
+                    "email" to (firebaseUser.email ?: trimmedEmail).lowercase(),
+                    "reg_no" to trimmedReg,
+                    "year" to year,
+                    "role" to "student",
+                    "status" to "pending",
+                    "device_id" to hardwareDeviceId,
+                    "avatar_id" to avatarId,
+                    "registered_at" to System.currentTimeMillis()
+                )
 
-            logAudit("STUDENT_REGISTERED", firebaseUser.uid, "Mwanafunzi mpya amejisajili: $trimmedName ($trimmedReg). Inasubiri kuidhinishwa.")
+                firestore.collection("users").document(firebaseUser.uid).set(userPayload).await()
 
-            // Sign out immediately so pending user cannot read/write protected Firestore collections
-            auth.signOut()
+                logAudit("STUDENT_REGISTERED", firebaseUser.uid, "Mwanafunzi mpya amejisajili: $trimmedName ($trimmedReg). Inasubiri kuidhinishwa.")
 
+                val wasVerified = firebaseUser.isEmailVerified
+                // Sign out immediately so pending user cannot read/write protected Firestore collections
+                auth.signOut()
+
+                val successMsg = if (wasVerified) {
+                    "Usajili umekamilika! Akaunti yako sasa ipo kwenye orodha ya kusubiri idhini ya Msimamizi Mkuu (Admin)."
+                } else {
+                    "Usajili umekamilika! Tumekutumia kiungo cha kuthibitisha barua pepe yako (angalia Inbox au Spam). Kisha subiri idhini ya Msimamizi Mkuu."
+                }
+                Pair(AuthResultType.ACCOUNT_PENDING, successMsg)
+            }
+        } catch (e: TimeoutCancellationException) {
+            try { auth.signOut() } catch (_: Exception) {}
             return@withContext Pair(
-                AuthResultType.ACCOUNT_PENDING,
-                "Usajili umekamilika! Tumekutumia kiungo cha kuthibitisha barua pepe yako. Akaunti yako inasubiri kuidhinishwa na Msimamizi Mkuu kabla ya kuanza kutumika."
+                AuthResultType.FAILED,
+                "Usajili umechukua muda mrefu sana kwa sababu ya mtandao. Tafadhali hakikisha una intaneti kisha jaribu tena."
+            )
+        } catch (e: FirebaseNetworkException) {
+            return@withContext Pair(
+                AuthResultType.FAILED,
+                "Hakuna muunganisho wa intaneti. Washa data au Wi-Fi kisha jaribu tena."
             )
         } catch (e: Exception) {
             return@withContext Pair(AuthResultType.FAILED, "Hitilafu ya usajili: ${e.localizedMessage ?: "Jaribu tena baadaye."}")
@@ -521,9 +648,50 @@ class ClassroomRepository(
     // 2. ADMIN ACTIONS (APPROVAL, BLOCK, ROLE & DEVICE RESET)
     // =========================================================================
 
+    private suspend fun refreshUsersFromFirestore(firestore: FirebaseFirestore) {
+        try {
+            val snapshot = withTimeout(10_000L) {
+                firestore.collection("users").get().await()
+            }
+            val remoteUsers = snapshot.documents.mapNotNull { doc ->
+                val data = doc.data ?: return@mapNotNull null
+                val roleStr = (data["role"] as? String ?: "student").lowercase()
+                val statusStr = (data["status"] as? String ?: "pending").lowercase()
+                val role = when (roleStr) {
+                    "superadmin" -> UserRole.SUPER_ADMIN
+                    "admin", "coadmin", "co_admin" -> UserRole.CO_ADMIN
+                    "cr" -> UserRole.CR
+                    else -> UserRole.STUDENT
+                }
+                val status = when (statusStr) {
+                    "approved", "active" -> StudentStatus.ACTIVE
+                    "blocked" -> StudentStatus.BLOCKED
+                    else -> StudentStatus.PENDING
+                }
+                StudentMember(
+                    id = doc.id,
+                    name = data["name"] as? String ?: "Mwanafunzi",
+                    email = data["email"] as? String ?: "",
+                    regNumber = data["reg_no"] as? String ?: "AHP/SUZA",
+                    year = (data["year"] as? Number)?.toInt() ?: 1,
+                    role = role,
+                    status = status,
+                    deviceId = data["device_id"] as? String ?: "",
+                    joinedDate = "2026",
+                    avatarColorHex = if (status == StudentStatus.ACTIVE) 0xFF059669 else 0xFFD97706
+                )
+            }
+            if (remoteUsers.isNotEmpty()) {
+                _students.value = remoteUsers
+            }
+        } catch (e: Exception) {
+            Log.w("ClassroomRepository", "Failed refreshing users from Firestore: ${e.message}")
+        }
+    }
+
     suspend fun approveStudentAccount(studentUid: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            db.collection("users").document(studentUid).update("status", "approved").await()
+            getConfiguredFirestore().collection("users").document(studentUid).update("status", "approved").await()
             _students.value = _students.value.map {
                 if (it.id == studentUid) it.copy(status = StudentStatus.ACTIVE) else it
             }
@@ -536,7 +704,7 @@ class ClassroomRepository(
 
     suspend fun blockStudentAccount(studentUid: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            db.collection("users").document(studentUid).update("status", "blocked").await()
+            getConfiguredFirestore().collection("users").document(studentUid).update("status", "blocked").await()
             _students.value = _students.value.map {
                 if (it.id == studentUid) it.copy(status = StudentStatus.BLOCKED) else it
             }
@@ -549,7 +717,7 @@ class ClassroomRepository(
 
     suspend fun resetStudentDeviceBinding(studentUid: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            db.collection("users").document(studentUid).update("device_id", "").await()
+            getConfiguredFirestore().collection("users").document(studentUid).update("device_id", "").await()
             _students.value = _students.value.map {
                 if (it.id == studentUid) it.copy(deviceId = "") else it
             }
@@ -563,6 +731,23 @@ class ClassroomRepository(
     fun updateStudentStatus(studentId: String, status: StudentStatus) {
         _students.value = _students.value.map {
             if (it.id == studentId) it.copy(status = status) else it
+        }
+        val current = _currentUser.value
+        if (current != null && current.role.isAdmin && (!configuredDatabaseId.isNullOrBlank() || customFirestore != null)) {
+            val firestoreStatus = when (status) {
+                StudentStatus.ACTIVE -> "approved"
+                StudentStatus.BLOCKED -> "blocked"
+                StudentStatus.PENDING -> "pending"
+            }
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    getConfiguredFirestore().collection("users").document(studentId)
+                        .update("status", firestoreStatus)
+                        .await()
+                } catch (e: Exception) {
+                    Log.w("ClassroomRepository", "Sync status to Firestore skipped for $studentId: ${e.message}")
+                }
+            }
         }
     }
 
@@ -991,8 +1176,10 @@ class ClassroomRepository(
         val workScope = scope ?: CoroutineScope(Dispatchers.IO)
         workScope.launch {
             try {
-                db.collection("meeting_transcripts").document(transcript.id).set(transcript.toMap()).await()
-                logAudit("TRANSCRIPT_SAVED", transcript.id, "Nakala ya mkutano $meetingId imehifadhiwa Firestore.")
+                if (!configuredDatabaseId.isNullOrBlank() || customFirestore != null) {
+                    getConfiguredFirestore().collection("meeting_transcripts").document(transcript.id).set(transcript.toMap()).await()
+                    logAudit("TRANSCRIPT_SAVED", transcript.id, "Nakala ya mkutano $meetingId imehifadhiwa Firestore.")
+                }
             } catch (e: Exception) {
                 Log.w("ClassroomRepository", "Failed saving transcript to Firestore", e)
             }
@@ -1007,8 +1194,10 @@ class ClassroomRepository(
         val workScope = scope ?: CoroutineScope(Dispatchers.IO)
         workScope.launch {
             try {
-                db.collection("meeting_transcripts").document(transcriptId).delete().await()
-                logAudit("TRANSCRIPT_DELETED", transcriptId, "Nakala ya mkutano imefutwa.")
+                if (!configuredDatabaseId.isNullOrBlank() || customFirestore != null) {
+                    getConfiguredFirestore().collection("meeting_transcripts").document(transcriptId).delete().await()
+                    logAudit("TRANSCRIPT_DELETED", transcriptId, "Nakala ya mkutano imefutwa.")
+                }
             } catch (e: Exception) {
                 Log.w("ClassroomRepository", "Failed deleting transcript from Firestore", e)
             }

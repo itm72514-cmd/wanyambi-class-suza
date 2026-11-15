@@ -5,12 +5,28 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isSuperDoc() {
+      return exists(userDoc())
+        && get(userDoc()).data.role == 'superadmin'
+        && get(userDoc()).data.status == 'approved';
+    }
+
+    function isStaffDoc() {
+      return exists(userDoc())
+        && get(userDoc()).data.role in ['superadmin', 'admin', 'coadmin', 'co_admin']
+        && get(userDoc()).data.status == 'approved';
+    }
+
     function isSuper() {
-      return isAuthenticated() && request.auth.token.superadmin == true;
+      return isAuthenticated() && (request.auth.token.superadmin == true || isSuperDoc());
     }
 
     function isStaff() {
-      return isAuthenticated() && (request.auth.token.admin == true || request.auth.token.superadmin == true);
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.superadmin == true ||
+        isStaffDoc()
+      );
     }
 
     function userDoc() {
@@ -18,20 +34,19 @@ service cloud.firestore {
     }
 
     function isUserApproved() {
-      let p = userDoc();
-      return isAuthenticated() && exists(p) && get(p).data.status == 'approved';
+      return isAuthenticated()
+        && exists(userDoc())
+        && get(userDoc()).data.status == 'approved';
     }
 
     function approvedAndBound() {
-      let p = userDoc();
-      return isAuthenticated() && exists(p)
-        && get(p).data.status == 'approved'
-        && request.auth.token.device == get(p).data.device_id;
+      return isUserApproved()
+        && (!('device' in request.auth.token) || request.auth.token.device == get(userDoc()).data.device_id);
     }
 
     // --- USERS COLLECTION ---
     match /users/{userId} {
-      allow read: if isStaff() || (isAuthenticated() && request.auth.uid == userId);
+      allow read: if (isAuthenticated() && request.auth.uid == userId) || isStaff();
       allow create: if isAuthenticated() && request.auth.uid == userId
         && request.resource.data.keys().hasOnly(['name', 'email', 'reg_no', 'year', 'role', 'status', 'device_id', 'avatar_id', 'registered_at'])
         && request.resource.data.role == 'student'

@@ -395,16 +395,20 @@ fun AuthScreen(
                             keyboardActions = KeyboardActions(
                                 onDone = {
                                     focusManager.clearFocus()
-                                    if (loginEmail.isNotBlank() && loginPassword.isNotBlank()) {
+                                    if (loginEmail.isNotBlank() && loginPassword.isNotBlank() && !isLoading) {
                                         isLoading = true
+                                        errorMessage = null
+                                        infoMessage = null
                                         viewModel.loginWithFirebase(loginEmail.trim(), loginPassword.trim()) { result, msg ->
                                             isLoading = false
-                                            if (result == AuthResultType.SUCCESS) {
-                                                errorMessage = null
-                                            } else if (result == AuthResultType.ACCOUNT_PENDING) {
-                                                infoMessage = msg
-                                            } else {
-                                                errorMessage = "Barua pepe au nenosiri si sahihi."
+                                            when (result) {
+                                                AuthResultType.SUCCESS -> errorMessage = null
+                                                AuthResultType.ACCOUNT_PENDING -> infoMessage = msg
+                                                AuthResultType.EMAIL_NOT_VERIFIED,
+                                                AuthResultType.DEVICE_NOT_ALLOWED,
+                                                AuthResultType.ACCOUNT_BLOCKED,
+                                                AuthResultType.FAILED -> errorMessage = msg
+                                                else -> errorMessage = "Barua pepe au nenosiri si sahihi."
                                             }
                                         }
                                     }
@@ -460,10 +464,10 @@ fun AuthScreen(
                                         AuthResultType.ACCOUNT_PENDING -> {
                                             infoMessage = msg
                                         }
-                                        AuthResultType.DEVICE_NOT_ALLOWED -> {
-                                            errorMessage = msg
-                                        }
-                                        AuthResultType.ACCOUNT_BLOCKED -> {
+                                        AuthResultType.EMAIL_NOT_VERIFIED,
+                                        AuthResultType.DEVICE_NOT_ALLOWED,
+                                        AuthResultType.ACCOUNT_BLOCKED,
+                                        AuthResultType.FAILED -> {
                                             errorMessage = msg
                                         }
                                         else -> {

@@ -1,5 +1,7 @@
 package com.example.data.repository
 
+import android.content.Context
+import com.example.R
 import com.example.data.model.*
 import com.google.android.gms.tasks.Task
 import com.google.firebase.firestore.FirebaseFirestore
@@ -29,11 +31,21 @@ suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { continuat
  * - Scheduled Class Meetings & Announcements
  */
 class FirestoreClassroomRepository(
-    private val customFirestore: FirebaseFirestore? = null
+    private val customFirestore: FirebaseFirestore? = null,
+    private val databaseId: String? = null
 ) {
 
+    constructor(context: Context) : this(
+        customFirestore = FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        ),
+        databaseId = context.applicationContext.getString(R.string.firestore_database_id)
+    )
+
     private val db: FirebaseFirestore
-        get() = customFirestore ?: FirebaseFirestore.getInstance()
+        get() = customFirestore
+            ?: databaseId?.takeIf { it.isNotBlank() }?.let { FirebaseFirestore.getInstance(it) }
+            ?: throw IllegalStateException("FirestoreClassroomRepository requires customFirestore or databaseId")
 
     companion object {
         const val COLLECTION_USERS = "users"

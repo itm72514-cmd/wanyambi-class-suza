@@ -26,7 +26,9 @@ import com.example.ui.theme.*
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClassroomApp(
-    viewModel: ClassroomViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    viewModel: ClassroomViewModel = androidx.lifecycle.viewmodel.compose.viewModel(
+        factory = ClassroomViewModel.provideFactory(androidx.compose.ui.platform.LocalContext.current)
+    )
 ) {
     val currentUser by viewModel.currentUser.collectAsState()
     val notification by viewModel.notification.collectAsState()
