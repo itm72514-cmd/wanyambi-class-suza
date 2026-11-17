@@ -500,7 +500,8 @@ fun AdminDashboardScreen(
                     onToggleCR = { viewModel.toggleStudentCR(student.id) },
                     onAssignCoAdmin = { viewModel.assignCoAdmin(student.id) },
                     onRemoveCoAdmin = { viewModel.removeCoAdmin(student.id) },
-                    onRemove = { viewModel.removeStudent(student.id) }
+                    onRemove = { viewModel.removeStudent(student.id) },
+                    onResetDevice = { viewModel.resetStudentDeviceBinding(student.id) }
                 )
             }
         }
@@ -696,7 +697,8 @@ fun StudentAdminCard(
     onToggleCR: () -> Unit,
     onAssignCoAdmin: () -> Unit,
     onRemoveCoAdmin: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onResetDevice: (() -> Unit)? = null
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
@@ -876,6 +878,17 @@ fun StudentAdminCard(
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Simamisha", fontSize = 11.sp)
+                    }
+                }
+
+                // Reset locked device ID so student can log in on a new phone
+                if (onResetDevice != null && student.deviceId.isNotBlank() && student.role != UserRole.SUPER_ADMIN) {
+                    IconButton(onClick = onResetDevice) {
+                        Icon(
+                            imageVector = Icons.Default.PhonelinkErase,
+                            contentDescription = "Ondoa kifaa kilichofungwa",
+                            tint = IndigoPrimary
+                        )
                     }
                 }
 

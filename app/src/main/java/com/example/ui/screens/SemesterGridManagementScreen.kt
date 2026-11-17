@@ -41,7 +41,7 @@ fun SemesterGridManagementScreen(
     val materials by viewModel.materials.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
 
-    val isAdmin = currentUser?.role == UserRole.ADMIN
+    val isAdmin = currentUser?.role?.isAdmin == true
 
     var editingSemester by remember { mutableStateOf<SemesterInfo?>(null) }
     var filterMode by remember { mutableIntStateOf(0) } // 0 = Zote, 1 = Zinazoonekana, 2 = Zilizofichwa

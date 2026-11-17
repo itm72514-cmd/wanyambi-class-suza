@@ -1,10 +1,16 @@
 package com.example.ui.components
 
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -13,16 +19,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.example.data.model.CourseSubject
 import com.example.data.model.MaterialItem
 import com.example.data.model.MaterialType
 import com.example.data.model.UserRole
+import com.example.data.repository.MediaStorageManager
 import com.example.ui.theme.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 @Composable
 fun EmptyStateCard(title: String, message: String) {
@@ -100,7 +114,7 @@ fun MaterialCard(
             .fillMaxWidth()
             .testTag("material_card_${material.id}")
             .then(
-                if (material.type == MaterialType.VIDEO && onPlayVideo != null) {
+                if ((material.type == MaterialType.VIDEO || material.type == MaterialType.AUDIO) && onPlayVideo != null) {
                     Modifier.clickable { onPlayVideo(material) }
                 } else if (onOpenDocument != null) {
                     Modifier.clickable { onOpenDocument(material) }
@@ -116,9 +130,10 @@ fun MaterialCard(
                 // Type badge & File size
                 val (badgeColor, badgeText, badgeIcon) = when (material.type) {
                     MaterialType.VIDEO -> Triple(RoseAccent, "VIDEO", Icons.Default.PlayCircle)
-                    MaterialType.PHOTO -> Triple(Color(0xFF8B5CF6), "PICHA YA UBAO", Icons.Default.Image)
+                    MaterialType.AUDIO -> Triple(Color(0xFF0D9488), "SAUTI / AUDIO", Icons.Default.GraphicEq)
+                    MaterialType.PHOTO -> Triple(Color(0xFF8B5CF6), "PICHA", Icons.Default.Image)
                     MaterialType.NOTES -> Triple(EmeraldAccent, "NOTHI ZA MUHULA", Icons.Default.MenuBook)
-                    MaterialType.DOCUMENT -> Triple(IndigoPrimary, "DOCUMENT / EXAM", Icons.Default.Description)
+                    MaterialType.DOCUMENT -> Triple(IndigoPrimary, "NYARAKA / PDF", Icons.Default.Description)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -318,7 +333,7 @@ fun MaterialCard(
                         .size(22.dp)
                         .clip(CircleShape)
                         .background(
-                            if (material.authorRole == UserRole.ADMIN) AmberGold else EmeraldAccent
+                            if (material.authorRole.isAdmin) AmberGold else EmeraldAccent
                         ),
                     contentAlignment = Alignment.Center
                 ) {
@@ -338,14 +353,14 @@ fun MaterialCard(
                     )
                 )
 
-                if (material.authorRole == UserRole.ADMIN) {
+                if (material.authorRole.isAdmin) {
                     Spacer(modifier = Modifier.width(4.dp))
                     Surface(
                         color = AmberContainer,
                         shape = RoundedCornerShape(4.dp)
                     ) {
                         Text(
-                            text = "Admin",
+                            text = if (material.authorRole == UserRole.SUPER_ADMIN) "Super Admin" else "Admin",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 color = AmberGold,
                                 fontWeight = FontWeight.Bold,
@@ -394,33 +409,43 @@ fun MaterialCard(
                 }
 
                 // Primary View / Open button
+                val isMediaPlayable = material.type == MaterialType.VIDEO || material.type == MaterialType.AUDIO
+                val primaryBtnColor = when (material.type) {
+                    MaterialType.VIDEO -> RoseAccent
+                    MaterialType.AUDIO -> Color(0xFF0D9488)
+                    else -> IndigoPrimary
+                }
                 Button(
                     onClick = {
-                        if (material.type == MaterialType.VIDEO) {
+                        if (isMediaPlayable) {
                             onPlayVideo?.invoke(material)
                         } else {
                             onOpenDocument?.invoke(material)
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (material.type == MaterialType.VIDEO) RoseAccent else IndigoPrimary
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = primaryBtnColor),
                     modifier = Modifier
                         .weight(if (!material.isDownloaded && material.localCachePath == null && material.downloadProgress == null && onDownload != null) 1.2f else 1f)
                         .testTag("material_open_btn_${material.id}")
                 ) {
                     Icon(
-                        imageVector = if (material.type == MaterialType.VIDEO) Icons.Default.PlayArrow else Icons.Default.OpenInNew,
+                        imageVector = when (material.type) {
+                            MaterialType.VIDEO -> Icons.Default.PlayArrow
+                            MaterialType.AUDIO -> Icons.Default.GraphicEq
+                            else -> Icons.Default.OpenInNew
+                        },
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = if (material.type == MaterialType.VIDEO) {
-                            if (material.isDownloaded) "Tazama Video (Offline)" else "Tazama Video Sasa"
-                        } else {
-                            if (material.isDownloaded) "Fungua Nyenzo (Offline)" else "Fungua Nyenzo / PDF"
+                        text = when (material.type) {
+                            MaterialType.VIDEO -> if (material.isDownloaded) "Tazama Video (Offline)" else "Tazama Video"
+                            MaterialType.AUDIO -> if (material.isDownloaded) "Sikiliza Sauti (Offline)" else "Sikiliza Sauti"
+                            MaterialType.PHOTO -> if (material.isDownloaded) "Tazama Picha (Offline)" else "Tazama Picha"
+                            MaterialType.NOTES -> "Soma Nothi"
+                            MaterialType.DOCUMENT -> if (material.isDownloaded) "Fungua Nyenzo (Offline)" else "Fungua Nyenzo / PDF"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -432,7 +457,8 @@ fun MaterialCard(
 }
 
 /**
- * Interactive dialog for viewing PDF documents, lecture notes, exam past papers, and whiteboard diagrams.
+ * Interactive dialog for viewing real PDF documents (via PdfRenderer), Photos (via Coil),
+ * Lecture Notes text, and launching external Android viewers via FileProvider or Browser.
  */
 @Composable
 fun MaterialContentViewerDialog(
@@ -440,8 +466,30 @@ fun MaterialContentViewerDialog(
     courseCode: String? = null,
     onDismiss: () -> Unit,
     onDownload: (MaterialItem) -> Unit,
-    onToggleBookmark: (String) -> Unit
+    onToggleBookmark: (String) -> Unit,
+    localReadableFile: File? = null,
+    isPreparingFile: Boolean = false,
+    onPrepareAndOpenExternal: ((MaterialItem) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val scrollState = rememberScrollState()
+    val isCloudUrl = material.urlOrPath.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+    val resolvedCloudFile by produceState<File?>(
+        initialValue = null,
+        key1 = material.id,
+        key2 = material.urlOrPath,
+        key3 = localReadableFile?.absolutePath
+    ) {
+        value = if (localReadableFile == null && isCloudUrl) {
+            MediaStorageManager.resolveCloudUriToLocalFile(
+                context = context,
+                cloudUrl = material.urlOrPath,
+                fileNameHint = material.fileName.ifBlank { "${material.id}_file" }
+            )
+        } else null
+    }
+    val effectiveLocalFile = localReadableFile ?: resolvedCloudFile
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -456,12 +504,14 @@ fun MaterialContentViewerDialog(
                 ) {
                     val icon = when (material.type) {
                         MaterialType.VIDEO -> Icons.Default.PlayCircle
+                        MaterialType.AUDIO -> Icons.Default.GraphicEq
                         MaterialType.PHOTO -> Icons.Default.Image
                         MaterialType.NOTES -> Icons.Default.MenuBook
                         MaterialType.DOCUMENT -> Icons.Default.Description
                     }
                     val tint = when (material.type) {
                         MaterialType.VIDEO -> RoseAccent
+                        MaterialType.AUDIO -> Color(0xFF0D9488)
                         MaterialType.PHOTO -> Color(0xFF8B5CF6)
                         MaterialType.NOTES -> EmeraldAccent
                         MaterialType.DOCUMENT -> IndigoPrimary
@@ -480,6 +530,13 @@ fun MaterialContentViewerDialog(
                         )
                     }
                 }
+                IconButton(onClick = { onToggleBookmark(material.id) }) {
+                    Icon(
+                        imageVector = if (material.isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                        contentDescription = "Hifadhi alama",
+                        tint = if (material.isBookmarked) AmberGold else TextMutedDark
+                    )
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Funga")
                 }
@@ -487,11 +544,13 @@ fun MaterialContentViewerDialog(
         },
         text = {
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(scrollState),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Offline ready banner
-                if (material.isDownloaded || material.localCachePath != null) {
+                if (material.isDownloaded || material.localCachePath != null || localReadableFile != null) {
                     Surface(
                         color = EmeraldContainer,
                         shape = RoundedCornerShape(8.dp),
@@ -504,7 +563,7 @@ fun MaterialContentViewerDialog(
                             Icon(Icons.Default.OfflinePin, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Nyenzo hii imehifadhiwa ndani ya simu yako (Inafanya kazi bila bando)",
+                                text = "Faili lipo tayari kwenye simu yako (Inafanya kazi hata bila mtandao)",
                                 style = MaterialTheme.typography.labelSmall.copy(color = EmeraldAccent, fontWeight = FontWeight.Bold)
                             )
                         }
@@ -519,15 +578,31 @@ fun MaterialContentViewerDialog(
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Aina ya Faili:", style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark))
-                            Text(material.type.name, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            Text(
+                                text = material.mimeType.ifBlank { material.type.name },
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        if (material.fileName.isNotBlank()) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Jina la Faili:", style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark))
+                                Text(
+                                    text = material.fileName,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1
+                                )
+                            }
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Ukubwa wa Faili:", style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark))
-                            Text("${java.lang.String.format(java.util.Locale.US, "%.1f", material.fileSizeMb)} MB", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            Text(
+                                text = "${java.lang.String.format(java.util.Locale.US, "%.2f", material.fileSizeMb)} MB",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                            )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Mwandishi:", style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark))
-                            Text("${material.authorName} (${material.authorRole})", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                            Text("${material.authorName} (${material.authorRole.name})", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Tarehe ya Kupakiwa:", style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark))
@@ -536,49 +611,152 @@ fun MaterialContentViewerDialog(
                     }
                 }
 
-                // Description
-                Text(
-                    text = material.description,
-                    style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark)
-                )
+                if (material.description.isNotBlank()) {
+                    Text(
+                        text = material.description,
+                        style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark)
+                    )
+                }
 
-                // Simulated Content Preview
-                if (material.type == MaterialType.PHOTO) {
+                if (isPreparingFile || (isCloudUrl && effectiveLocalFile == null)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(AcademicNavy),
+                            .height(140.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Draw, contentDescription = null, tint = AmberGold, modifier = Modifier.size(36.dp))
-                            Spacer(modifier = Modifier.height(6.dp))
+                            CircularProgressIndicator(color = IndigoPrimary)
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text("Inaandaa faili kwa kusoma...", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                } else when {
+                    material.type == MaterialType.PHOTO -> {
+                        val imageModel: Any? = effectiveLocalFile ?: material.urlOrPath.takeIf { it.isNotBlank() && !isCloudUrl }
+                        if (imageModel != null) {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = AcademicNavy),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                AsyncImage(
+                                    model = imageModel,
+                                    contentDescription = material.title,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 180.dp, max = 300.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                )
+                            }
+                        } else {
                             Text(
-                                text = "Mchoro wa Ubao wa Darasa (Whiteboard High-Res)",
-                                style = MaterialTheme.typography.labelMedium.copy(color = Color.White, fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Faili: ${material.urlOrPath}",
-                                style = MaterialTheme.typography.labelSmall.copy(color = AmberGold)
+                                text = "Hakuna kiungo cha picha kilichoambatanishwa.",
+                                style = MaterialTheme.typography.bodySmall.copy(color = RoseAccent)
                             )
                         }
                     }
-                } else {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = IndigoContainer.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "Maudhui Yaliyopo Kwenye Nyenzo Hii (Key Topics):",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
-                            )
-                            Text("• Sehemu ya 1: Nadharia, Dhana Kuu na Muhtasari wa Mhadhiri", style = MaterialTheme.typography.bodySmall)
-                            Text("• Sehemu ya 2: Mifano ya Vitendo ya Mahesabu / Code Snippets", style = MaterialTheme.typography.bodySmall)
-                            Text("• Sehemu ya 3: Maswali ya Mapitio ya Mtihani wa NACTVET & Chuo", style = MaterialTheme.typography.bodySmall)
+
+                    MediaStorageManager.isPdfMaterial(material) && effectiveLocalFile != null && effectiveLocalFile.exists() -> {
+                        InlinePdfPageViewer(pdfFile = effectiveLocalFile)
+                    }
+
+                    material.contentText.isNotBlank() -> {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = IndigoContainer.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    text = "Maudhui ya Nothi",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = material.contentText,
+                                    style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark)
+                                )
+                            }
                         }
+                    }
+
+                    effectiveLocalFile != null && effectiveLocalFile.exists() &&
+                        (effectiveLocalFile.extension.equals("txt", true) || effectiveLocalFile.extension.equals("md", true)) -> {
+                        val fileText by remember(effectiveLocalFile) {
+                            mutableStateOf(runCatching { effectiveLocalFile.readText() }.getOrDefault(""))
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = IndigoContainer.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = fileText.ifBlank { "Faili hii ya maandishi ni tupu." },
+                                style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark),
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = IndigoContainer.copy(alpha = 0.35f)),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = IndigoPrimary)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (effectiveLocalFile != null) "Faili ipo tayari kufunguliwa" else "Nyenzo Mtandaoni",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                    )
+                                }
+                                Text(
+                                    text = if (effectiveLocalFile != null) {
+                                        "Bonyeza 'Fungua na App ya Simu' hapa chini kusoma faili hii kwenye Word, WPS, PowerPoint au PDF Viewer yako."
+                                    } else {
+                                        "Bonyeza 'Pakua Faili' kuhifadhi moja kwa moja ndani ya app, au 'Fungua Mtandaoni' kufungua kiungo hiki."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // External / App opener action button inside body for easy access
+                if (effectiveLocalFile != null && effectiveLocalFile.exists()) {
+                    OutlinedButton(
+                        onClick = {
+                            val mime = material.mimeType.ifBlank {
+                                MediaStorageManager.inferMimeType(effectiveLocalFile.name, material.type)
+                            }
+                            MediaStorageManager.openFileWithExternalApp(context, effectiveLocalFile, mime)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Fungua na App Nyingine ya Simu", fontWeight = FontWeight.SemiBold)
+                    }
+                } else if (material.urlOrPath.startsWith("http://", true) || material.urlOrPath.startsWith("https://", true)) {
+                    OutlinedButton(
+                        onClick = {
+                            if (onPrepareAndOpenExternal != null) {
+                                onPrepareAndOpenExternal(material)
+                            } else {
+                                MediaStorageManager.openUrlInBrowser(context, material.urlOrPath)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Fungua Kiungo Mtandaoni", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -594,13 +772,26 @@ fun MaterialContentViewerDialog(
                 ) {
                     Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Pakua Faili (${java.lang.String.format(java.util.Locale.US, "%.1f", material.fileSizeMb)} MB)", fontWeight = FontWeight.Bold)
+                    Text("Pakua Faili", fontWeight = FontWeight.Bold)
                 }
             } else {
-                FilledTonalButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                FilledTonalButton(
+                    onClick = {
+                        if (effectiveLocalFile != null && effectiveLocalFile.exists()) {
+                            val mime = material.mimeType.ifBlank {
+                                MediaStorageManager.inferMimeType(effectiveLocalFile.name, material.type)
+                            }
+                            MediaStorageManager.openFileWithExternalApp(context, effectiveLocalFile, mime)
+                        } else if (onPrepareAndOpenExternal != null) {
+                            onPrepareAndOpenExternal(material)
+                        } else {
+                            onDismiss()
+                        }
+                    }
+                ) {
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Faili Lipo Tayari", fontWeight = FontWeight.Bold)
+                    Text("Fungua Faili", fontWeight = FontWeight.Bold)
                 }
             }
         },
@@ -610,6 +801,101 @@ fun MaterialContentViewerDialog(
             }
         }
     )
+}
+
+@Composable
+private fun InlinePdfPageViewer(pdfFile: File) {
+    var currentPage by remember(pdfFile) { mutableIntStateOf(0) }
+    var pageCount by remember(pdfFile) { mutableIntStateOf(0) }
+    var renderedBitmap by remember(pdfFile) { mutableStateOf<Bitmap?>(null) }
+    var renderError by remember(pdfFile) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(pdfFile, currentPage) {
+        withContext(Dispatchers.IO) {
+            runCatching {
+                ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        pageCount = renderer.pageCount
+                        if (pageCount > 0) {
+                            val safeIndex = currentPage.coerceIn(0, pageCount - 1)
+                            renderer.openPage(safeIndex).use { page ->
+                                val scale = 2
+                                val width = (page.width * scale).coerceAtLeast(1)
+                                val height = (page.height * scale).coerceAtLeast(1)
+                                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                renderedBitmap = bmp
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                renderError = err.message ?: "Imeshindikana kusoma ukurasa wa PDF"
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (renderError != null) {
+            Text(
+                text = "Kuna tatizo la kusoma PDF moja kwa moja ($renderError). Tumia kitufe cha 'Fungua na App Nyingine ya Simu' hapa chini.",
+                style = MaterialTheme.typography.bodySmall.copy(color = RoseAccent)
+            )
+        } else if (renderedBitmap != null) {
+            Card(
+                shape = RoundedCornerShape(10.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Image(
+                    bitmap = renderedBitmap!!.asImageBitmap(),
+                    contentDescription = "Ukurasa wa PDF ${currentPage + 1}",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (pageCount > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = { if (currentPage > 0) currentPage-- },
+                        enabled = currentPage > 0
+                    ) {
+                        Icon(Icons.Default.ChevronLeft, contentDescription = null)
+                        Text("Nyuma")
+                    }
+                    Text(
+                        text = "Ukurasa ${currentPage + 1} / $pageCount",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    FilledTonalButton(
+                        onClick = { if (currentPage < pageCount - 1) currentPage++ },
+                        enabled = currentPage < pageCount - 1
+                    ) {
+                        Text("Mbele")
+                        Icon(Icons.Default.ChevronRight, contentDescription = null)
+                    }
+                }
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = IndigoPrimary)
+            }
+        }
+    }
 }
 
 @Composable

@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import com.example.R
 import com.example.data.local.EncryptedFileStorage
@@ -15,7 +16,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
+import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
@@ -170,6 +175,31 @@ class ClassroomRepository(
     private val _auditLogs = MutableStateFlow<List<AuditLog>>(emptyList())
     val auditLogs: StateFlow<List<AuditLog>> = _auditLogs.asStateFlow()
 
+    private val _uploadProgress = MutableStateFlow<Float?>(null)
+    val uploadProgress: StateFlow<Float?> = _uploadProgress.asStateFlow()
+
+    private val _isUploading = MutableStateFlow(false)
+    val isUploading: StateFlow<Boolean> = _isUploading.asStateFlow()
+
+    private val realtimeListeners = mutableListOf<ListenerRegistration>()
+
+    private fun hasFirestoreConfigured(): Boolean =
+        (!configuredDatabaseId.isNullOrBlank() || customFirestore != null)
+
+    private fun isCloudSessionActive(): Boolean =
+        hasFirestoreConfigured() && _currentUser.value?.isAuthenticated == true
+
+    private fun launchCloudWrite(tag: String, block: suspend (FirebaseFirestore) -> Unit) {
+        if (!isCloudSessionActive()) return
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                block(getConfiguredFirestore())
+            } catch (e: Exception) {
+                Log.w("ClassroomRepository", "Firestore write failed [$tag]: ${e.message}")
+            }
+        }
+    }
+
     private val _studentProfile = MutableStateFlow(
         StudentProfile(
             id = "std_wanyambi_01",
@@ -251,9 +281,11 @@ class ClassroomRepository(
                     )
                 }
 
-                // Retrieve custom claims
+                // Retrieve custom claims & designated owner bootstrap
                 val tokenResult = firebaseUser.getIdToken(true).await()
-                val isSuper = tokenResult.claims["superadmin"] == true
+                val canonicalEmail = (firebaseUser.email ?: trimmedEmail).trim().lowercase()
+                val isOwnerBootstrap = canonicalEmail == OWNER_SUPER_ADMIN_EMAIL && firebaseUser.isEmailVerified
+                val isSuper = tokenResult.claims["superadmin"] == true || isOwnerBootstrap
                 val isAdmin = tokenResult.claims["admin"] == true || isSuper
 
                 val firestore = getConfiguredFirestore()
@@ -265,10 +297,9 @@ class ClassroomRepository(
                     .get(Source.SERVER)
                     .await()
                 if (!userDoc.exists() && !isSuper && !isAdmin) {
-                    val userEmail = (firebaseUser.email ?: trimmedEmail).lowercase()
                     val fallbackPayload = mapOf(
                         "name" to (firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Mwanachama wa Wanyambi"),
-                        "email" to userEmail,
+                        "email" to canonicalEmail,
                         "reg_no" to "AHP/SUZA",
                         "year" to 1,
                         "role" to "student",
@@ -285,8 +316,47 @@ class ClassroomRepository(
                     )
                 }
 
-                val roleStr = (userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student").trim().lowercase()
-                val statusStr = (userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending").trim().lowercase()
+                // Auto-heal owner Super Admin document cleanly in Firestore if needed
+                if (isOwnerBootstrap) {
+                    runCatching {
+                        if (!userDoc.exists()) {
+                            val ownerPayload = mapOf(
+                                "name" to (firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Msimamizi Mkuu (Super Admin)"),
+                                "email" to canonicalEmail,
+                                "reg_no" to "AHP/SUZA/ADMIN",
+                                "year" to 1,
+                                "role" to "superadmin",
+                                "status" to "approved",
+                                "device_id" to hardwareDeviceId,
+                                "avatar_id" to "avatar_superadmin",
+                                "registered_at" to System.currentTimeMillis()
+                            )
+                            firestore.collection("users").document(firebaseUser.uid).set(ownerPayload).await()
+                        } else {
+                            val currentDbRole = userDoc.getString("role")?.trim()?.lowercase()
+                            val currentDbStatus = userDoc.getString("status")?.trim()?.lowercase()
+                            if (currentDbRole != "superadmin" || currentDbStatus != "approved") {
+                                firestore.collection("users").document(firebaseUser.uid).update(
+                                    mapOf(
+                                        "role" to "superadmin",
+                                        "status" to "approved"
+                                    )
+                                ).await()
+                            }
+                        }
+                    }
+                }
+
+                val roleStr = if (isOwnerBootstrap) {
+                    "superadmin"
+                } else {
+                    (userDoc.getString("role") ?: if (isSuper) "superadmin" else if (isAdmin) "admin" else "student").trim().lowercase()
+                }
+                val statusStr = if (isOwnerBootstrap) {
+                    "approved"
+                } else {
+                    (userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending").trim().lowercase()
+                }
                 val boundDeviceId = (userDoc.getString("device_id") ?: "").trim()
                 val name = userDoc.getString("name") ?: firebaseUser.displayName ?: "Mwanachama wa Darasa"
                 val regNo = userDoc.getString("reg_no") ?: "AHP/22/---"
@@ -345,6 +415,11 @@ class ClassroomRepository(
                     }
                 }
 
+                val phone = userDoc.getString("phone") ?: ""
+                val bio = userDoc.getString("bio") ?: "Mwanafunzi wa Animal Health and Production (Wanyambi Class)"
+                val specialization = userDoc.getString("specialization") ?: "Animal Health & Production"
+                val profilePhotoUri = userDoc.getString("profile_photo_uri")
+
                 val user = CurrentUser(
                     id = firebaseUser.uid,
                     name = name,
@@ -355,8 +430,11 @@ class ClassroomRepository(
                     deviceId = hardwareDeviceId,
                     isAuthenticated = true,
                     isEmailVerified = firebaseUser.isEmailVerified,
+                    phone = phone,
+                    bio = bio,
+                    specialization = specialization,
                     avatarId = avatarId,
-                    specialization = "Animal Health & Production"
+                    profilePhotoUri = profilePhotoUri
                 )
 
                 _currentUser.value = user
@@ -368,16 +446,16 @@ class ClassroomRepository(
                     name = user.name,
                     regNumber = user.regNumber,
                     email = user.email,
+                    phone = phone,
+                    bio = bio,
+                    specialization = specialization,
                     academicYear = year,
                     avatarId = avatarId,
+                    profilePhotoUri = profilePhotoUri,
                     deviceId = hardwareDeviceId
                 )
 
-                if (assignedRole.isAdmin) {
-                    CoroutineScope(Dispatchers.IO).launch {
-                        refreshUsersFromFirestore(firestore)
-                    }
-                }
+                startRealtimeSync(firestore, user)
 
                 logAudit("USER_LOGIN", user.id, "Mtumiaji ameingia kikamilifu (${user.role.name})")
                 Pair(AuthResultType.SUCCESS, "Umefanikiwa kuingia kama ${user.name}!")
@@ -627,14 +705,330 @@ class ClassroomRepository(
 
     fun updateProfilePhoto(photoUri: String) {
         val curr = _currentUser.value ?: return
-        _currentUser.value = curr.copy(profilePhotoUri = photoUri)
-        _studentProfile.value = _studentProfile.value.copy(profilePhotoUri = photoUri)
+        val isAvatarPreset = photoUri.startsWith("avatar_")
+        _currentUser.value = if (isAvatarPreset) {
+            curr.copy(avatarId = photoUri, profilePhotoUri = null)
+        } else {
+            curr.copy(profilePhotoUri = photoUri)
+        }
+        _studentProfile.value = if (isAvatarPreset) {
+            _studentProfile.value.copy(avatarId = photoUri, profilePhotoUri = null)
+        } else {
+            _studentProfile.value.copy(profilePhotoUri = photoUri)
+        }
+        launchCloudWrite("updateProfilePhoto") { fs ->
+            val updateMap = if (isAvatarPreset) {
+                mapOf("avatar_id" to photoUri, "profile_photo_uri" to "")
+            } else {
+                mapOf("profile_photo_uri" to photoUri)
+            }
+            fs.collection("users").document(curr.id).update(updateMap).await()
+        }
+    }
+
+    suspend fun uploadProfilePhotoFromUri(context: Context, uri: Uri): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val curr = _currentUser.value ?: return@withContext Pair(false, "Tafadhali ingia kwanza.")
+        _isUploading.value = true
+        _uploadProgress.value = 0.05f
+        try {
+            val uploaded = MediaStorageManager.uploadFileWithFreeCloudFallback(
+                context = context,
+                storageFolderPath = "avatars",
+                uri = uri,
+                fallbackType = MaterialType.PHOTO,
+                isAvatar = true,
+                exactStoragePath = "avatars/${curr.id}",
+                onProgress = { _uploadProgress.value = it }
+            ).getOrThrow()
+
+            updateProfilePhoto(uploaded.downloadUrl)
+            Pair(true, "Picha ya wasifu imepakiwa kikamilifu!")
+        } catch (e: Exception) {
+            Pair(false, e.message ?: "Imeshindikana kupakia picha ya wasifu.")
+        } finally {
+            _isUploading.value = false
+            _uploadProgress.value = null
+        }
+    }
+
+    fun startRealtimeSync(firestore: FirebaseFirestore, user: CurrentUser) {
+        stopRealtimeSync()
+        val fRepo = FirestoreClassroomRepository(customFirestore = firestore)
+
+        // 1. Listen to own user profile for live role/status enforcement
+        realtimeListeners.add(
+            firestore.collection("users").document(user.id).addSnapshotListener { doc, _ ->
+                if (doc != null && doc.exists()) {
+                    val isOwnerUser = user.email.trim().lowercase() == OWNER_SUPER_ADMIN_EMAIL
+                    val roleStr = if (isOwnerUser) "superadmin" else (doc.getString("role") ?: "student").trim().lowercase()
+                    val statusStr = if (isOwnerUser) "approved" else (doc.getString("status") ?: "approved").trim().lowercase()
+                    val assignedRole = when (roleStr) {
+                        "superadmin", "super_admin", "super admin" -> UserRole.SUPER_ADMIN
+                        "admin", "coadmin", "co_admin", "co-admin" -> UserRole.ADMIN
+                        "cr" -> UserRole.CR
+                        else -> UserRole.STUDENT
+                    }
+                    val currentStatus = when (statusStr) {
+                        "approved", "active" -> StudentStatus.ACTIVE
+                        "blocked" -> StudentStatus.BLOCKED
+                        else -> StudentStatus.PENDING
+                    }
+                    if (currentStatus == StudentStatus.BLOCKED) {
+                        logout()
+                        return@addSnapshotListener
+                    }
+                    val updatedPhoto = doc.getString("profile_photo_uri")?.takeIf { it.isNotBlank() }
+                    val updatedAvatar = doc.getString("avatar_id") ?: user.avatarId
+                    val updatedName = doc.getString("name") ?: user.name
+                    val updatedPhone = doc.getString("phone") ?: user.phone
+                    val updatedBio = doc.getString("bio") ?: user.bio
+                    val updatedSpec = doc.getString("specialization") ?: user.specialization
+                    _currentUser.value = _currentUser.value?.copy(
+                        name = updatedName,
+                        role = assignedRole,
+                        status = currentStatus,
+                        phone = updatedPhone,
+                        bio = updatedBio,
+                        specialization = updatedSpec,
+                        avatarId = updatedAvatar,
+                        profilePhotoUri = updatedPhoto
+                    )
+                    _studentProfile.value = _studentProfile.value.copy(
+                        name = updatedName,
+                        phone = updatedPhone,
+                        bio = updatedBio,
+                        specialization = updatedSpec,
+                        avatarId = updatedAvatar,
+                        profilePhotoUri = updatedPhoto
+                    )
+                }
+            }
+        )
+
+        // 2. If staff/admin, sync full student & staff directory
+        if (user.role.isAdmin) {
+            CoroutineScope(Dispatchers.IO).launch {
+                seedAcademicCurriculumIfEmpty(firestore, fRepo)
+                refreshUsersFromFirestore(firestore)
+            }
+            realtimeListeners.add(
+                firestore.collection("users").addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        _students.value = mapSnapshotToStudents(snapshot.documents)
+                    }
+                }
+            )
+        }
+
+        // 3. Semesters
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null && !snapshot.isEmpty) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.semesterFromMap(doc.id, it) }
+                        }.sortedWith(compareBy({ it.yearNumber }, { it.semesterNumber }))
+                        if (list.isNotEmpty()) _semesters.value = list
+                    }
+                }
+        )
+
+        // 4. Subjects / Courses
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_COURSES)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null && !snapshot.isEmpty) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.courseFromMap(doc.id, it) }
+                        }.sortedBy { it.code }
+                        if (list.isNotEmpty()) _courses.value = list
+                    }
+                }
+        )
+
+        // 5. Study Materials
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val existingMap = _materials.value.associateBy { it.id }
+                        val remoteList = snapshot.documents.mapNotNull { doc ->
+                            val data = doc.data ?: return@mapNotNull null
+                            val mapped = fRepo.materialFromMap(doc.id, data)
+                            val prev = existingMap[doc.id]
+                            val cachedOnDisk = encryptedStorage?.isFileCached(doc.id) == true ||
+                                (prev?.isDownloaded == true && prev.localCachePath != null && java.io.File(prev.localCachePath).exists())
+                            mapped.copy(
+                                isDownloaded = cachedOnDisk || (prev?.isDownloaded == true),
+                                localCachePath = prev?.localCachePath,
+                                downloadProgress = prev?.downloadProgress
+                            )
+                        }.sortedByDescending { it.uploadedAtEpochMs }
+                        _materials.value = remoteList
+                        _lastSyncTime.value = "Sasa hivi"
+                        _syncState.value = _syncState.value.copy(
+                            lastSyncTime = "Sasa hivi",
+                            syncMessage = "Imesawazishwa na Wanyambi Cloud"
+                        )
+                    }
+                }
+        )
+
+        // 6. Meetings
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.meetingFromMap(doc.id, it) }
+                        }.sortedBy { it.scheduledDateEpochMs }
+                        _meetings.value = list
+                    }
+                }
+        )
+
+        // 7. Announcements
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_ANNOUNCEMENTS)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.announcementFromMap(doc.id, it) }
+                        }
+                        _announcements.value = list
+                    }
+                }
+        )
+
+        // 8. Timetable
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_TIMETABLE)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.timetableFromMap(doc.id, it) }
+                        }
+                        _timetable.value = list
+                    }
+                }
+        )
+
+        // 9. Class Chat Messages
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
+                .orderBy("timestamp_epoch_ms", Query.Direction.ASCENDING)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.chatMessageFromMap(doc.id, it) }
+                        }
+                        _chatMessages.value = list
+                    }
+                }
+        )
+
+        // 10. Meeting Transcripts
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_TRANSCRIPTS)
+                .addSnapshotListener { snapshot, _ ->
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { MeetingTranscript.fromMap(doc.id, it) }
+                        }.sortedByDescending { it.timestampEpochMs }
+                        _transcripts.value = list
+                    }
+                }
+        )
+
+        // 11. Class Global Settings
+        realtimeListeners.add(
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
+                .document("global")
+                .addSnapshotListener { doc, _ ->
+                    if (doc != null && doc.exists()) {
+                        doc.getString("class_passcode")?.takeIf { it.isNotBlank() }?.let {
+                            _classAccessCode.value = it
+                        }
+                        doc.getString("admin_pin")?.takeIf { it.isNotBlank() }?.let {
+                            _adminPin.value = it
+                        }
+                    }
+                }
+        )
+    }
+
+    fun stopRealtimeSync() {
+        realtimeListeners.forEach { runCatching { it.remove() } }
+        realtimeListeners.clear()
+    }
+
+    private suspend fun seedAcademicCurriculumIfEmpty(
+        firestore: FirebaseFirestore,
+        fRepo: FirestoreClassroomRepository
+    ) {
+        try {
+            val semExisting = firestore.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS).limit(1).get().await()
+            if (semExisting.isEmpty) {
+                for (sem in _semesters.value) {
+                    firestore.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS)
+                        .document(sem.id)
+                        .set(fRepo.semesterToMap(sem), SetOptions.merge())
+                        .await()
+                }
+            }
+            val subExisting = firestore.collection(FirestoreClassroomRepository.COLLECTION_COURSES).limit(1).get().await()
+            if (subExisting.isEmpty) {
+                for (course in _courses.value) {
+                    firestore.collection(FirestoreClassroomRepository.COLLECTION_COURSES)
+                        .document(course.id)
+                        .set(fRepo.courseToMap(course), SetOptions.merge())
+                        .await()
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("ClassroomRepository", "Seed curriculum skipped: ${e.message}")
+        }
+    }
+
+    private fun mapSnapshotToStudents(documents: List<com.google.firebase.firestore.DocumentSnapshot>): List<StudentMember> {
+        return documents.mapNotNull { doc ->
+            val data = doc.data ?: return@mapNotNull null
+            val roleStr = (data["role"] as? String ?: "student").lowercase()
+            val statusStr = (data["status"] as? String ?: "pending").lowercase()
+            val role = when (roleStr) {
+                "superadmin", "super_admin" -> UserRole.SUPER_ADMIN
+                "admin", "coadmin", "co_admin" -> UserRole.CO_ADMIN
+                "cr" -> UserRole.CR
+                else -> UserRole.STUDENT
+            }
+            val status = when (statusStr) {
+                "approved", "active" -> StudentStatus.ACTIVE
+                "blocked" -> StudentStatus.BLOCKED
+                else -> StudentStatus.PENDING
+            }
+            StudentMember(
+                id = doc.id,
+                name = data["name"] as? String ?: "Mwanafunzi",
+                email = data["email"] as? String ?: "",
+                regNumber = data["reg_no"] as? String ?: "AHP/SUZA",
+                year = (data["year"] as? Number)?.toInt() ?: 1,
+                role = role,
+                status = status,
+                deviceId = data["device_id"] as? String ?: "",
+                joinedDate = "2026",
+                avatarColorHex = if (status == StudentStatus.ACTIVE) 0xFF059669 else 0xFFD97706,
+                avatarId = data["avatar_id"] as? String ?: "avatar_cow",
+                profilePhotoUri = (data["profile_photo_uri"] as? String)?.takeIf { it.isNotBlank() }
+            )
+        }
     }
 
     fun logout() {
+        stopRealtimeSync()
         auth.signOut()
         secureStorage?.clearSession()
         encryptedStorage?.wipeAllCache()
+        appContext?.let { MediaStorageManager.wipeAllOpenTempFiles(it) }
         _currentUser.value = null
     }
 
@@ -659,37 +1053,8 @@ class ClassroomRepository(
             val snapshot = withTimeout(10_000L) {
                 firestore.collection("users").get().await()
             }
-            val remoteUsers = snapshot.documents.mapNotNull { doc ->
-                val data = doc.data ?: return@mapNotNull null
-                val roleStr = (data["role"] as? String ?: "student").lowercase()
-                val statusStr = (data["status"] as? String ?: "pending").lowercase()
-                val role = when (roleStr) {
-                    "superadmin" -> UserRole.SUPER_ADMIN
-                    "admin", "coadmin", "co_admin" -> UserRole.CO_ADMIN
-                    "cr" -> UserRole.CR
-                    else -> UserRole.STUDENT
-                }
-                val status = when (statusStr) {
-                    "approved", "active" -> StudentStatus.ACTIVE
-                    "blocked" -> StudentStatus.BLOCKED
-                    else -> StudentStatus.PENDING
-                }
-                StudentMember(
-                    id = doc.id,
-                    name = data["name"] as? String ?: "Mwanafunzi",
-                    email = data["email"] as? String ?: "",
-                    regNumber = data["reg_no"] as? String ?: "AHP/SUZA",
-                    year = (data["year"] as? Number)?.toInt() ?: 1,
-                    role = role,
-                    status = status,
-                    deviceId = data["device_id"] as? String ?: "",
-                    joinedDate = "2026",
-                    avatarColorHex = if (status == StudentStatus.ACTIVE) 0xFF059669 else 0xFFD97706
-                )
-            }
-            if (remoteUsers.isNotEmpty()) {
-                _students.value = remoteUsers
-            }
+            val remoteUsers = mapSnapshotToStudents(snapshot.documents)
+            _students.value = remoteUsers
         } catch (e: Exception) {
             Log.w("ClassroomRepository", "Failed refreshing users from Firestore: ${e.message}")
         }
@@ -739,7 +1104,7 @@ class ClassroomRepository(
             if (it.id == studentId) it.copy(status = status) else it
         }
         val current = _currentUser.value
-        if (current != null && current.role.isAdmin && (!configuredDatabaseId.isNullOrBlank() || customFirestore != null)) {
+        if (current != null && current.role.isAdmin && hasFirestoreConfigured()) {
             val firestoreStatus = when (status) {
                 StudentStatus.ACTIVE -> "approved"
                 StudentStatus.BLOCKED -> "blocked"
@@ -758,8 +1123,9 @@ class ClassroomRepository(
     }
 
     fun addStudent(name: String, email: String, regNumber: String, year: Int) {
+        val id = UUID.randomUUID().toString()
         val newMember = StudentMember(
-            id = UUID.randomUUID().toString(),
+            id = id,
             name = name,
             email = email,
             regNumber = regNumber,
@@ -771,16 +1137,37 @@ class ClassroomRepository(
             avatarColorHex = 0xFF059669
         )
         _students.value = listOf(newMember) + _students.value
+        launchCloudWrite("addStudent") { fs ->
+            val payload = mapOf(
+                "id" to id,
+                "name" to name,
+                "email" to email.lowercase(),
+                "reg_no" to regNumber,
+                "year" to year,
+                "role" to "student",
+                "status" to "pending",
+                "device_id" to "",
+                "avatar_id" to "avatar_cow",
+                "registered_at" to System.currentTimeMillis()
+            )
+            fs.collection("users").document(id).set(payload, SetOptions.merge()).await()
+        }
     }
 
     fun removeStudent(studentId: String): Pair<Boolean, String> {
         _students.value = _students.value.filter { it.id != studentId }
+        launchCloudWrite("removeStudent") { fs ->
+            fs.collection("users").document(studentId).delete().await()
+        }
         return Pair(true, "Mwanafunzi ameondolewa darasani.")
     }
 
     fun assignCoAdmin(studentId: String): Pair<Boolean, String> {
         _students.value = _students.value.map {
             if (it.id == studentId) it.copy(role = UserRole.CO_ADMIN) else it
+        }
+        launchCloudWrite("assignCoAdmin") { fs ->
+            fs.collection("users").document(studentId).update("role", "admin").await()
         }
         return Pair(true, "Mwanafunzi ameteuliwa kuwa Co-Admin.")
     }
@@ -789,24 +1176,45 @@ class ClassroomRepository(
         _students.value = _students.value.map {
             if (it.id == studentId) it.copy(role = UserRole.STUDENT) else it
         }
+        launchCloudWrite("removeCoAdmin") { fs ->
+            fs.collection("users").document(studentId).update("role", "student").await()
+        }
         return Pair(true, "Mamlaka ya Co-Admin yameondolewa.")
     }
 
     fun toggleStudentCR(studentId: String) {
+        var resultingRole = UserRole.STUDENT
         _students.value = _students.value.map {
             if (it.id == studentId) {
                 val newRole = if (it.role == UserRole.CR) UserRole.STUDENT else UserRole.CR
+                resultingRole = newRole
                 it.copy(role = newRole)
             } else it
+        }
+        launchCloudWrite("toggleStudentCR") { fs ->
+            val roleStr = if (resultingRole == UserRole.CR) "cr" else "student"
+            fs.collection("users").document(studentId).update("role", roleStr).await()
         }
     }
 
     fun updateClassPasscode(newCode: String) {
         _classAccessCode.value = newCode
+        launchCloudWrite("updateClassPasscode") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
+                .document("global")
+                .set(mapOf("class_passcode" to newCode), SetOptions.merge())
+                .await()
+        }
     }
 
     fun updateAdminPin(newPin: String) {
         _adminPin.value = newPin
+        launchCloudWrite("updateAdminPin") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
+                .document("global")
+                .set(mapOf("admin_pin" to newPin), SetOptions.merge())
+                .await()
+        }
     }
 
     fun postAnnouncement(title: String, content: String, isUrgent: Boolean, context: Context? = null) {
@@ -819,6 +1227,13 @@ class ClassroomRepository(
             author = _currentUser.value?.name ?: "Msimamizi wa Darasa"
         )
         _announcements.value = listOf(newAnn) + _announcements.value
+        launchCloudWrite("postAnnouncement") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_ANNOUNCEMENTS)
+                .document(newAnn.id)
+                .set(repo.announcementToMap(newAnn), SetOptions.merge())
+                .await()
+        }
         context?.let { ctx ->
             FcmNotificationManager.dispatchAnnouncementNotification(
                 context = ctx,
@@ -832,11 +1247,26 @@ class ClassroomRepository(
 
     fun deleteAnnouncement(id: String) {
         _announcements.value = _announcements.value.filter { it.id != id }
+        launchCloudWrite("deleteAnnouncement") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_ANNOUNCEMENTS).document(id).delete().await()
+        }
     }
 
     fun updateTimetableSlot(slotId: String, courseCode: String, courseName: String, venue: String, timeSlot: String, lecturer: String, dayOfWeek: String) {
+        var updatedSlot: TimetableSlot? = null
         _timetable.value = _timetable.value.map {
-            if (it.id == slotId) it.copy(courseCode = courseCode, courseName = courseName, venue = venue, timeSlot = timeSlot, lecturer = lecturer, dayOfWeek = dayOfWeek) else it
+            if (it.id == slotId) {
+                it.copy(courseCode = courseCode, courseName = courseName, venue = venue, timeSlot = timeSlot, lecturer = lecturer, dayOfWeek = dayOfWeek).also { u -> updatedSlot = u }
+            } else it
+        }
+        updatedSlot?.let { slot ->
+            launchCloudWrite("updateTimetableSlot") { fs ->
+                val repo = FirestoreClassroomRepository(customFirestore = fs)
+                fs.collection(FirestoreClassroomRepository.COLLECTION_TIMETABLE)
+                    .document(slot.id)
+                    .set(repo.timetableToMap(slot), SetOptions.merge())
+                    .await()
+            }
         }
     }
 
@@ -851,10 +1281,20 @@ class ClassroomRepository(
             dayOfWeek = dayOfWeek
         )
         _timetable.value = _timetable.value + newSlot
+        launchCloudWrite("addTimetableSlot") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_TIMETABLE)
+                .document(newSlot.id)
+                .set(repo.timetableToMap(newSlot), SetOptions.merge())
+                .await()
+        }
     }
 
     fun deleteTimetableSlot(slotId: String) {
         _timetable.value = _timetable.value.filter { it.id != slotId }
+        launchCloudWrite("deleteTimetableSlot") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_TIMETABLE).document(slotId).delete().await()
+        }
     }
 
     fun toggleOfflineMode(scope: CoroutineScope? = null) {
@@ -863,12 +1303,18 @@ class ClassroomRepository(
     }
 
     fun syncOfflineData(scope: CoroutineScope? = null) {
-        _syncState.value = _syncState.value.copy(isSyncing = false, pendingSyncCount = 0)
+        _syncState.value = _syncState.value.copy(isSyncing = true, syncMessage = "Inasawazisha...")
+        val current = _currentUser.value
+        if (current != null && hasFirestoreConfigured()) {
+            val fs = getConfiguredFirestore()
+            startRealtimeSync(fs, current)
+        }
+        _syncState.value = _syncState.value.copy(isSyncing = false, pendingSyncCount = 0, lastSyncTime = "Sasa hivi", syncMessage = "Imesawazishwa (Synced)")
     }
 
     fun addCourseSubject(semesterId: String, code: String, name: String, lecturer: String, credits: Int, desc: String, colorHex: Long = 0xFF059669, scope: CoroutineScope? = null) {
         val newSub = CourseSubject(
-            id = code.replace(" ", ""),
+            id = code.replace(" ", "").uppercase(),
             semesterId = semesterId,
             code = code,
             name = name,
@@ -878,18 +1324,38 @@ class ClassroomRepository(
             colorHex = colorHex
         )
         _courses.value = _courses.value + newSub
+        launchCloudWrite("addCourseSubject") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_COURSES)
+                .document(newSub.id)
+                .set(repo.courseToMap(newSub), SetOptions.merge())
+                .await()
+        }
     }
 
     fun updateCourseSubject(courseId: String, semesterId: String, code: String, name: String, lecturer: String, credits: Int, desc: String, colorHex: Long? = null, scope: CoroutineScope? = null) {
+        var updatedCourse: CourseSubject? = null
         _courses.value = _courses.value.map {
             if (it.id == courseId) {
-                it.copy(semesterId = semesterId, code = code, name = name, lecturer = lecturer, credits = credits, description = desc, colorHex = colorHex ?: it.colorHex)
+                it.copy(semesterId = semesterId, code = code, name = name, lecturer = lecturer, credits = credits, description = desc, colorHex = colorHex ?: it.colorHex).also { u -> updatedCourse = u }
             } else it
+        }
+        updatedCourse?.let { c ->
+            launchCloudWrite("updateCourseSubject") { fs ->
+                val repo = FirestoreClassroomRepository(customFirestore = fs)
+                fs.collection(FirestoreClassroomRepository.COLLECTION_COURSES)
+                    .document(c.id)
+                    .set(repo.courseToMap(c), SetOptions.merge())
+                    .await()
+            }
         }
     }
 
     fun deleteCourseSubject(courseId: String, scope: CoroutineScope? = null) {
         _courses.value = _courses.value.filter { it.id != courseId }
+        launchCloudWrite("deleteCourseSubject") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_COURSES).document(courseId).delete().await()
+        }
     }
 
     fun markNotificationRead(id: String) {
@@ -909,7 +1375,7 @@ class ClassroomRepository(
     }
 
     // =========================================================================
-    // 3. STUDY MATERIALS & OFFLINE ENCRYPTION
+    // 3. STUDY MATERIALS, REAL UPLOADS & OFFLINE ENCRYPTION
     // =========================================================================
 
     fun addMaterial(
@@ -925,21 +1391,32 @@ class ClassroomRepository(
         compressionSavingsPercent: Int = 0,
         localCachePath: String? = null,
         scope: CoroutineScope? = null,
-        context: Context? = null
+        context: Context? = null,
+        storagePath: String = "",
+        mimeType: String = "",
+        fileName: String = "",
+        contentText: String = ""
     ) {
         val user = _currentUser.value
+        val docId = "mat_${UUID.randomUUID().toString().take(12)}"
+        val resolvedFileName = fileName.ifBlank {
+            urlOrPath.substringBefore('?').substringAfterLast('/').takeIf { it.contains('.') } ?: ""
+        }
+        val resolvedMime = mimeType.ifBlank {
+            MediaStorageManager.inferMimeType(resolvedFileName.ifBlank { urlOrPath }, type)
+        }
         val newMat = MaterialItem(
-            id = UUID.randomUUID().toString(),
+            id = docId,
             courseId = courseId,
             semesterId = semesterId,
             title = title,
             description = description,
             type = type,
             urlOrPath = urlOrPath,
-            storagePath = "academic_materials/$semesterId/$courseId/$title",
+            storagePath = storagePath.ifBlank { "academic_materials/$semesterId/$courseId/${resolvedFileName.ifBlank { docId }}" },
             authorName = user?.name ?: "Mwalimu wa Wanyambi",
             authorRole = user?.role ?: UserRole.ADMIN,
-            uploadedAt = "Sasa hivi",
+            uploadedAt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date()),
             uploadedAtEpochMs = System.currentTimeMillis(),
             isFacultyOnly = isFacultyOnly,
             visibility = if (isFacultyOnly) "faculty" else "public",
@@ -947,37 +1424,214 @@ class ClassroomRepository(
             fileSizeBytes = (fileSizeMb * 1024 * 1024).toLong(),
             isCompressed = isCompressed,
             compressionSavingsPercent = compressionSavingsPercent,
-            localCachePath = localCachePath
+            localCachePath = localCachePath,
+            mimeType = resolvedMime,
+            fileName = resolvedFileName,
+            contentText = contentText
         )
         _materials.value = listOf(newMat) + _materials.value
+
+        launchCloudWrite("addMaterial") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                .document(docId)
+                .set(repo.materialToMap(docId, newMat), SetOptions.merge())
+                .await()
+        }
+
+        context?.let { ctx ->
+            val course = _courses.value.find { it.id == courseId }
+            FcmNotificationManager.dispatchNewMaterialNotification(
+                context = ctx,
+                courseCode = course?.code ?: courseId,
+                courseName = course?.name ?: "Wanyambi Class",
+                materialTitle = title,
+                materialType = type.name,
+                semesterId = semesterId,
+                senderName = newMat.authorName
+            )
+        }
+    }
+
+    suspend fun uploadDeviceMaterial(
+        context: Context,
+        courseId: String,
+        semesterId: String,
+        title: String,
+        description: String,
+        type: MaterialType,
+        fileUri: Uri,
+        isFacultyOnly: Boolean = false
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        _isUploading.value = true
+        _uploadProgress.value = 0.02f
+        try {
+            val uploadResult = MediaStorageManager.uploadFileToFirebaseStorage(
+                context = context,
+                storageFolderPath = "academic_materials/$semesterId/$courseId",
+                uri = fileUri,
+                fallbackType = type,
+                onProgress = { progress -> _uploadProgress.value = progress }
+            ).getOrThrow()
+
+            addMaterial(
+                courseId = courseId,
+                semesterId = semesterId,
+                title = title,
+                description = description,
+                type = type,
+                urlOrPath = uploadResult.downloadUrl,
+                isFacultyOnly = isFacultyOnly,
+                fileSizeMb = uploadResult.sizeMb,
+                context = context,
+                storagePath = uploadResult.storagePath,
+                mimeType = uploadResult.mimeType,
+                fileName = uploadResult.fileName
+            )
+            Pair(true, "Nyenzo '$title' (${uploadResult.fileName}) imepakiwa kikamilifu kwenye wingu!")
+        } catch (e: Exception) {
+            Pair(false, e.message ?: "Imeshindikana kupakia faili.")
+        } finally {
+            _isUploading.value = false
+            _uploadProgress.value = null
+        }
     }
 
     fun deleteMaterial(materialId: String, scope: CoroutineScope? = null) {
+        val target = _materials.value.find { it.id == materialId }
         _materials.value = _materials.value.filter { it.id != materialId }
-        encryptedStorage?.deleteCachedFile(materialId)
+        val ctx = appContext
+        val enc = encryptedStorage
+        if (ctx != null && enc != null) {
+            MediaStorageManager.deleteLocalCachedMaterial(ctx, materialId, target?.localCachePath, enc)
+        } else {
+            enc?.deleteCachedFile(materialId)
+        }
+
+        launchCloudWrite("deleteMaterial") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS).document(materialId).delete().await()
+            if (target != null && (target.storagePath.isNotBlank() || target.urlOrPath.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX))) {
+                MediaStorageManager.deleteFromFirebaseStorage(target.storagePath, target.urlOrPath)
+            }
+        }
     }
 
     fun toggleBookmark(materialId: String, scope: CoroutineScope? = null) {
+        var nextState = false
         _materials.value = _materials.value.map {
-            if (it.id == materialId) it.copy(isBookmarked = !it.isBookmarked) else it
+            if (it.id == materialId) {
+                nextState = !it.isBookmarked
+                it.copy(isBookmarked = nextState)
+            } else it
+        }
+        launchCloudWrite("toggleBookmark") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                .document(materialId)
+                .update("isBookmarked", nextState)
+                .await()
         }
     }
 
-    fun downloadMaterial(materialId: String, scope: CoroutineScope? = null) {
+    fun downloadMaterial(
+        materialId: String,
+        scope: CoroutineScope? = null,
+        onComplete: ((Boolean, String) -> Unit)? = null
+    ) {
         val target = _materials.value.find { it.id == materialId } ?: return
-        // Simulate encrypted download to local storage
-        val dummyBytes = "WANYAMBI_CLASS_MATERIAL_${target.title}_ENCRYPTED".toByteArray(Charsets.UTF_8)
-        val encryptedPath = encryptedStorage?.saveEncryptedFile(materialId, dummyBytes)
-
-        _materials.value = _materials.value.map {
-            if (it.id == materialId) {
-                it.copy(isDownloaded = true, downloadProgress = 1.0f, localCachePath = encryptedPath)
-            } else it
+        val ctx = appContext
+        val enc = encryptedStorage
+        if (ctx == null || enc == null) {
+            // JVM Unit Test fallback
+            val fallbackBytes = "WANYAMBI_CLASS_MATERIAL_${target.title}".toByteArray(Charsets.UTF_8)
+            val encryptedPath = enc?.saveEncryptedFile(materialId, fallbackBytes)
+            _materials.value = _materials.value.map {
+                if (it.id == materialId) it.copy(isDownloaded = true, downloadProgress = 1.0f, localCachePath = encryptedPath) else it
+            }
+            onComplete?.invoke(true, "Imepakuliwa.")
+            return
         }
+
+        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        _materials.value = _materials.value.map {
+            if (it.id == materialId) it.copy(downloadProgress = 0.05f) else it
+        }
+        workScope.launch(Dispatchers.IO) {
+            val result = MediaStorageManager.downloadMaterialToLocal(
+                context = ctx,
+                material = target,
+                encryptedStorage = enc,
+                onProgress = { progress ->
+                    _materials.value = _materials.value.map {
+                        if (it.id == materialId) it.copy(downloadProgress = progress) else it
+                    }
+                }
+            )
+            result.fold(
+                onSuccess = { savedPath ->
+                    _materials.value = _materials.value.map {
+                        if (it.id == materialId) {
+                            it.copy(isDownloaded = true, downloadProgress = 1.0f, localCachePath = savedPath)
+                        } else it
+                    }
+                    withContext(Dispatchers.Main) {
+                        onComplete?.invoke(true, "Nyenzo '${target.title}' imepakuliwa kikamilifu kwa matumizi ya offline!")
+                    }
+                },
+                onFailure = { err ->
+                    _materials.value = _materials.value.map {
+                        if (it.id == materialId) {
+                            it.copy(isDownloaded = false, downloadProgress = null)
+                        } else it
+                    }
+                    withContext(Dispatchers.Main) {
+                        onComplete?.invoke(false, err.message ?: "Imeshindikana kupakua nyenzo.")
+                    }
+                }
+            )
+        }
+    }
+
+    suspend fun prepareMaterialFile(material: MaterialItem): Result<java.io.File> = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext Result.failure(IllegalStateException("Context haipo"))
+        val enc = encryptedStorage ?: return@withContext Result.failure(IllegalStateException("Storage haipo"))
+        val existing = MediaStorageManager.prepareReadableLocalFile(ctx, material, enc)
+        if (existing != null && existing.exists() && existing.length() > 0L) {
+            return@withContext Result.success(existing)
+        }
+        val dl = MediaStorageManager.downloadMaterialToLocal(ctx, material, enc) { progress ->
+            _materials.value = _materials.value.map {
+                if (it.id == material.id) it.copy(downloadProgress = progress) else it
+            }
+        }
+        dl.fold(
+            onSuccess = { savedPath ->
+                _materials.value = _materials.value.map {
+                    if (it.id == material.id) {
+                        it.copy(isDownloaded = true, downloadProgress = 1.0f, localCachePath = savedPath)
+                    } else it
+                }
+                val file = MediaStorageManager.prepareReadableLocalFile(ctx, material.copy(localCachePath = savedPath), enc)
+                if (file != null) Result.success(file)
+                else Result.failure(IllegalStateException("Faili haikuweza kuandaliwa."))
+            },
+            onFailure = { err ->
+                _materials.value = _materials.value.map {
+                    if (it.id == material.id) it.copy(downloadProgress = null) else it
+                }
+                Result.failure(err)
+            }
+        )
     }
 
     fun removeDownloadedMaterial(materialId: String, scope: CoroutineScope? = null) {
-        encryptedStorage?.deleteCachedFile(materialId)
+        val target = _materials.value.find { it.id == materialId }
+        val ctx = appContext
+        val enc = encryptedStorage
+        if (ctx != null && enc != null) {
+            MediaStorageManager.deleteLocalCachedMaterial(ctx, materialId, target?.localCachePath, enc)
+        } else {
+            enc?.deleteCachedFile(materialId)
+        }
         _materials.value = _materials.value.map {
             if (it.id == materialId) {
                 it.copy(isDownloaded = false, downloadProgress = null, localCachePath = null)
@@ -997,23 +1651,29 @@ class ClassroomRepository(
                 "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
                 32.5
             )
+            MaterialType.AUDIO -> Quadruple(
+                "Rekodi ya Sauti: $courseCode Lecture Audio",
+                "Maelezo ya sauti ya mhadhara wa darasani.",
+                "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
+                6.8
+            )
             MaterialType.NOTES -> Quadruple(
                 "Nothi za Somo: $courseCode Muhtasari",
                 "Nyaraka kamili ya maelezo ya mhadhara kwa ajili ya mapitio ya mitihani.",
-                "${courseCode.lowercase()}_notes.pdf",
-                8.4
+                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+                0.2
             )
             MaterialType.DOCUMENT -> Quadruple(
                 "Mtihani wa Nyuma: $courseCode Past Paper",
                 "Maswali na miongozo ya majibu ya mitihani ya miaka iliyopita.",
-                "${courseCode.lowercase()}_past_papers.pdf",
-                12.0
+                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
+                0.2
             )
             MaterialType.PHOTO -> Quadruple(
                 "Mchoro wa Ubao: $courseCode",
                 "Mchoro safi wa ubao wa darasa unaoelezea dhana kuu.",
-                "${courseCode.lowercase()}_whiteboard.jpg",
-                3.1
+                "https://picsum.photos/seed/${courseCode.lowercase()}/900/600",
+                0.8
             )
         }
 
@@ -1032,32 +1692,133 @@ class ClassroomRepository(
     }
 
     fun toggleSemesterVisibility(semesterId: String) {
+        var updatedSem: SemesterInfo? = null
         _semesters.value = _semesters.value.map {
-            if (it.id == semesterId) it.copy(isVisible = !it.isVisible) else it
+            if (it.id == semesterId) it.copy(isVisible = !it.isVisible).also { s -> updatedSem = s } else it
+        }
+        updatedSem?.let { s ->
+            launchCloudWrite("toggleSemesterVisibility") { fs ->
+                val repo = FirestoreClassroomRepository(customFirestore = fs)
+                fs.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS)
+                    .document(s.id)
+                    .set(repo.semesterToMap(s), SetOptions.merge())
+                    .await()
+            }
         }
     }
 
     fun updateSemesterDetails(semesterId: String, titleSwahili: String, titleEnglish: String, desc: String) {
+        var updatedSem: SemesterInfo? = null
         _semesters.value = _semesters.value.map {
             if (it.id == semesterId) {
-                it.copy(titleSwahili = titleSwahili, titleEnglish = titleEnglish, description = desc)
+                it.copy(titleSwahili = titleSwahili, titleEnglish = titleEnglish, description = desc).also { s -> updatedSem = s }
             } else it
+        }
+        updatedSem?.let { s ->
+            launchCloudWrite("updateSemesterDetails") { fs ->
+                val repo = FirestoreClassroomRepository(customFirestore = fs)
+                fs.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS)
+                    .document(s.id)
+                    .set(repo.semesterToMap(s), SetOptions.merge())
+                    .await()
+            }
         }
     }
 
-    fun sendChatMessage(text: String, attachmentType: MaterialType? = null, attachmentTitle: String? = null, context: Context? = null) {
+    fun sendChatMessage(
+        text: String,
+        attachmentType: MaterialType? = null,
+        attachmentTitle: String? = null,
+        context: Context? = null,
+        attachmentUrl: String? = null,
+        attachmentMimeType: String? = null
+    ) {
         val user = _currentUser.value ?: return
+        val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+        val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         val newMsg = ChatMessage(
-            id = UUID.randomUUID().toString(),
+            id = msgId,
             senderId = user.id,
             senderName = user.name,
             senderRole = user.role,
             text = text,
-            timestamp = "Sasa hivi",
+            timestamp = nowTime,
             attachmentType = attachmentType,
-            attachmentTitle = attachmentTitle
+            attachmentTitle = attachmentTitle,
+            attachmentUrl = attachmentUrl,
+            attachmentMimeType = attachmentMimeType,
+            timestampEpochMs = System.currentTimeMillis()
         )
         _chatMessages.value = _chatMessages.value + newMsg
+        launchCloudWrite("sendChatMessage") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
+                .document(msgId)
+                .set(repo.chatMessageToMap(newMsg))
+                .await()
+        }
+        context?.let { ctx ->
+            FcmNotificationManager.dispatchGroupChatNotification(
+                context = ctx,
+                senderName = user.name,
+                messageText = text.ifBlank { "Ametuma faili: ${attachmentTitle ?: "Kiambatisho"}" }
+            )
+        }
+    }
+
+    suspend fun uploadAndSendChatAttachment(
+        context: Context,
+        fileUri: Uri,
+        caption: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val user = _currentUser.value ?: return@withContext Pair(false, "Tafadhali ingia kwanza.")
+        _isUploading.value = true
+        _uploadProgress.value = 0.05f
+        try {
+            val uploaded = MediaStorageManager.uploadFileToFirebaseStorage(
+                context = context,
+                storageFolderPath = "chat_attachments/${user.id}",
+                uri = fileUri,
+                fallbackType = null,
+                onProgress = { _uploadProgress.value = it }
+            ).getOrThrow()
+
+            val detectedType = MediaStorageManager.detectMaterialType(uploaded.mimeType, uploaded.fileName)
+            val msgText = caption.ifBlank { "📎 ${uploaded.fileName} (${uploaded.sizeMb} MB)" }
+            sendChatMessage(
+                text = msgText,
+                attachmentType = detectedType,
+                attachmentTitle = uploaded.fileName,
+                context = context,
+                attachmentUrl = uploaded.downloadUrl,
+                attachmentMimeType = uploaded.mimeType
+            )
+            Pair(true, "Faili imetumwa kwenye majadiliano!")
+        } catch (e: Exception) {
+            Pair(false, e.message ?: "Imeshindikana kutuma faili kwenye chat.")
+        } finally {
+            _isUploading.value = false
+            _uploadProgress.value = null
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        _chatMessages.value = _chatMessages.value.filter { it.id != messageId }
+        launchCloudWrite("deleteChatMessage") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_CHAT).document(messageId).delete().await()
+        }
+    }
+
+    fun reportChatMessage(messageId: String) {
+        _chatMessages.value = _chatMessages.value.map {
+            if (it.id == messageId) it.copy(isReported = true) else it
+        }
+        launchCloudWrite("reportChatMessage") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
+                .document(messageId)
+                .update("is_reported", true)
+                .await()
+        }
     }
 
     fun scheduleMeeting(
@@ -1074,8 +1835,10 @@ class ClassroomRepository(
         scope: CoroutineScope? = null
     ) {
         val user = _currentUser.value
+        val meetId = "meet_${UUID.randomUUID().toString().take(10)}"
+        val effectiveEpoch = if (scheduledDateEpochMs > 0L) scheduledDateEpochMs else System.currentTimeMillis() + 3600000L
         val newMeeting = ClassMeeting(
-            id = UUID.randomUUID().toString(),
+            id = meetId,
             title = title,
             description = description,
             scheduledTime = "$date saa $time",
@@ -1086,11 +1849,18 @@ class ClassroomRepository(
             dateDisplay = date,
             timeDisplay = time,
             courseCode = courseCode,
-            scheduledDateEpochMs = scheduledDateEpochMs,
+            scheduledDateEpochMs = effectiveEpoch,
             createdByRole = user?.role ?: UserRole.ADMIN
         )
         val updatedList = (_meetings.value + newMeeting).sortedBy { it.scheduledDateEpochMs }
         _meetings.value = updatedList
+        launchCloudWrite("scheduleMeeting") { fs ->
+            val repo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetId)
+                .set(repo.meetingToMap(meetId, newMeeting), SetOptions.merge())
+                .await()
+        }
         context?.let { ctx ->
             FcmNotificationManager.dispatchUpcomingMeetingNotification(
                 context = ctx,
@@ -1104,11 +1874,20 @@ class ClassroomRepository(
 
     fun deleteMeeting(meetingId: String, scope: CoroutineScope? = null) {
         _meetings.value = _meetings.value.filter { it.id != meetingId }
+        launchCloudWrite("deleteMeeting") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId).delete().await()
+        }
     }
 
     fun toggleMeetingLive(meetingId: String, isLive: Boolean, scope: CoroutineScope? = null) {
         _meetings.value = _meetings.value.map {
             if (it.id == meetingId) it.copy(isLive = isLive) else it
+        }
+        launchCloudWrite("toggleMeetingLive") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .update("isLive", isLive)
+                .await()
         }
     }
 
@@ -1116,35 +1895,51 @@ class ClassroomRepository(
         _meetings.value = _meetings.value.map {
             if (it.id == meetingId) it.copy(isCompleted = isCompleted, isLive = if (isCompleted) false else it.isLive) else it
         }
+        launchCloudWrite("toggleMeetingCompleted") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .update(mapOf("isCompleted" to isCompleted, "isLive" to false))
+                .await()
+        }
     }
 
     fun updateStudentProfile(updated: StudentProfile) {
         _studentProfile.value = updated
-        _currentUser.value = _currentUser.value?.copy(
+        val current = _currentUser.value
+        _currentUser.value = current?.copy(
             name = updated.name,
             phone = updated.phone,
             bio = updated.bio,
-            specialization = updated.specialization
+            specialization = updated.specialization,
+            avatarId = updated.avatarId,
+            profilePhotoUri = updated.profilePhotoUri
         )
+        if (current != null) {
+            launchCloudWrite("updateStudentProfile") { fs ->
+                fs.collection("users").document(current.id).update(
+                    mapOf(
+                        "name" to updated.name,
+                        "phone" to updated.phone,
+                        "bio" to updated.bio,
+                        "specialization" to updated.specialization
+                    )
+                ).await()
+            }
+        }
     }
 
     fun scheduleMeeting(title: String, courseCode: String?, platform: String, meetLink: String, dateDisplay: String, timeDisplay: String) {
-        val user = _currentUser.value
-        val newMeeting = ClassMeeting(
-            id = UUID.randomUUID().toString(),
+        scheduleMeeting(
             title = title,
             description = "Kipindi cha mtandaoni cha Wanyambi Class",
-            scheduledTime = "$dateDisplay saa $timeDisplay",
+            date = dateDisplay,
+            time = timeDisplay,
             duration = "Dakika 60",
             platform = platform,
-            meetLink = meetLink,
-            hostName = user?.name ?: "Mwalimu wa Wanyambi",
-            dateDisplay = dateDisplay,
-            timeDisplay = timeDisplay,
+            link = meetLink,
             courseCode = courseCode,
-            createdByRole = user?.role ?: UserRole.ADMIN
+            scheduledDateEpochMs = System.currentTimeMillis() + 3600000L
         )
-        _meetings.value = listOf(newMeeting) + _meetings.value
     }
 
     fun saveMeetingTranscript(
@@ -1182,7 +1977,7 @@ class ClassroomRepository(
         val workScope = scope ?: CoroutineScope(Dispatchers.IO)
         workScope.launch {
             try {
-                if (!configuredDatabaseId.isNullOrBlank() || customFirestore != null) {
+                if (hasFirestoreConfigured()) {
                     getConfiguredFirestore().collection("meeting_transcripts").document(transcript.id).set(transcript.toMap()).await()
                     logAudit("TRANSCRIPT_SAVED", transcript.id, "Nakala ya mkutano $meetingId imehifadhiwa Firestore.")
                 }
@@ -1200,7 +1995,7 @@ class ClassroomRepository(
         val workScope = scope ?: CoroutineScope(Dispatchers.IO)
         workScope.launch {
             try {
-                if (!configuredDatabaseId.isNullOrBlank() || customFirestore != null) {
+                if (hasFirestoreConfigured()) {
                     getConfiguredFirestore().collection("meeting_transcripts").document(transcriptId).delete().await()
                     logAudit("TRANSCRIPT_DELETED", transcriptId, "Nakala ya mkutano imefutwa.")
                 }
@@ -1211,25 +2006,15 @@ class ClassroomRepository(
     }
 
     fun addCourse(code: String, name: String, semesterId: String, lecturer: String, credits: Int, description: String) {
-        val newCourse = CourseSubject(
-            id = code.replace(" ", ""),
-            semesterId = semesterId,
-            code = code,
-            name = name,
-            lecturer = lecturer,
-            credits = credits,
-            description = description,
-            colorHex = 0xFF059669
-        )
-        _courses.value = _courses.value + newCourse
+        addCourseSubject(semesterId, code, name, lecturer, credits, description)
     }
 
     fun updateCourse(course: CourseSubject) {
-        _courses.value = _courses.value.map { if (it.id == course.id) course else it }
+        updateCourseSubject(course.id, course.semesterId, course.code, course.name, course.lecturer, course.credits, course.description, course.colorHex)
     }
 
     fun deleteCourse(courseId: String) {
-        _courses.value = _courses.value.filter { it.id != courseId }
+        deleteCourseSubject(courseId)
     }
 
     private fun logAudit(eventType: String, userId: String, details: String) {
@@ -1447,4 +2232,8 @@ class ClassroomRepository(
     }
 
     private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    companion object {
+        const val OWNER_SUPER_ADMIN_EMAIL = "itm.72514@gmail.com"
+    }
 }

@@ -36,9 +36,10 @@ import com.example.ui.theme.*
 
 enum class MaterialDirectoryCategory(val label: String, val type: MaterialType?, val isPrivateOnly: Boolean = false) {
     ALL("Zote", null),
-    PDF_DOCUMENTS("PDFs & Vitabu", MaterialType.DOCUMENT),
+    PDF_DOCUMENTS("PDFs & Nyaraka", MaterialType.DOCUMENT),
     VIDEOS("Video", MaterialType.VIDEO),
-    PHOTOS("Picha za Ubao", MaterialType.PHOTO),
+    AUDIOS("Sauti / Audio", MaterialType.AUDIO),
+    PHOTOS("Picha", MaterialType.PHOTO),
     NOTES("Nothi za Somo", MaterialType.NOTES),
     PRIVATE_FACULTY("🔒 Siri (Faculty)", null, isPrivateOnly = true)
 }
@@ -75,13 +76,37 @@ fun CourseMaterialDirectoryView(
     var currentPath by remember { mutableStateOf<DirectoryPath>(DirectoryPath.RootSemesters) }
     var isGridView by remember { mutableStateOf(true) }
 
-    // Interactive Dialogs
+    val context = androidx.compose.ui.platform.LocalContext.current
     var playingVideoMaterial by remember { mutableStateOf<MaterialItem?>(null) }
     var viewingDocumentMaterial by remember { mutableStateOf<MaterialItem?>(null) }
     var pendingPrivateMaterial by remember { mutableStateOf<MaterialItem?>(null) }
     var showPinLockForPrivateDirectory by remember { mutableStateOf(false) }
+    var preparedLocalFile by remember { mutableStateOf<java.io.File?>(null) }
+    var isPreparingFile by remember { mutableStateOf(false) }
 
     val isAdmin = currentUser?.role?.isAdmin == true
+    val canUpload = isAdmin || currentUser?.role == UserRole.CR
+
+    val activeTargetMaterial = playingVideoMaterial ?: viewingDocumentMaterial
+    LaunchedEffect(activeTargetMaterial?.id, activeTargetMaterial?.localCachePath, activeTargetMaterial?.isDownloaded) {
+        val target = activeTargetMaterial
+        preparedLocalFile = null
+        if (target != null && (
+                target.isDownloaded ||
+                    target.localCachePath != null ||
+                    target.contentText.isNotBlank() ||
+                    target.urlOrPath.startsWith(com.example.data.repository.MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+                )
+        ) {
+            isPreparingFile = true
+            viewModel.prepareMaterialFile(target) { res ->
+                preparedLocalFile = res.getOrNull()
+                isPreparingFile = false
+            }
+        } else {
+            isPreparingFile = false
+        }
+    }
 
     BackHandler(enabled = selectedViewModeTab == 1 && currentPath !is DirectoryPath.RootSemesters) {
         currentPath = when (val path = currentPath) {
@@ -311,6 +336,7 @@ fun CourseMaterialDirectoryView(
                             MaterialDirectoryCategory.ALL -> true
                             MaterialDirectoryCategory.PDF_DOCUMENTS -> mat.type == MaterialType.DOCUMENT
                             MaterialDirectoryCategory.VIDEOS -> mat.type == MaterialType.VIDEO
+                            MaterialDirectoryCategory.AUDIOS -> mat.type == MaterialType.AUDIO
                             MaterialDirectoryCategory.PHOTOS -> mat.type == MaterialType.PHOTO
                             MaterialDirectoryCategory.NOTES -> mat.type == MaterialType.NOTES
                             MaterialDirectoryCategory.PRIVATE_FACULTY -> mat.isFacultyOnly
@@ -531,6 +557,9 @@ fun CourseMaterialDirectoryView(
                                 searchQuery = searchQuery,
                                 selectedCategory = selectedCategoryFilter,
                                 isPrivateUnlocked = isPrivateUnlocked || isAdmin,
+                                canDelete = isAdmin,
+                                canUpload = canUpload,
+                                onDelete = { viewModel.deleteMaterial(it.id) },
                                 onBookmark = { viewModel.toggleBookmark(it.id) },
                                 onRequestUnlock = { material -> pendingPrivateMaterial = material },
                                 onUploadNew = { onOpenUpload(path.subject.id, path.semester.id) },
@@ -546,36 +575,56 @@ fun CourseMaterialDirectoryView(
         }
     }
 
-    // Interactive Fullscreen/Dialog Video Player
+    // Interactive Fullscreen/Dialog Video & Audio Player
     playingVideoMaterial?.let { videoMat ->
-        val course = courses.find { it.id == videoMat.courseId } ?: CourseSubject(
-            id = videoMat.courseId,
-            semesterId = videoMat.semesterId,
-            code = videoMat.courseId,
-            name = videoMat.title,
-            lecturer = videoMat.authorName,
-            description = videoMat.description
+        val latestMat = materials.find { it.id == videoMat.id } ?: videoMat
+        val course = courses.find { it.id == latestMat.courseId } ?: CourseSubject(
+            id = latestMat.courseId,
+            semesterId = latestMat.semesterId,
+            code = latestMat.courseId,
+            name = latestMat.title,
+            lecturer = latestMat.authorName,
+            description = latestMat.description
         )
 
         LessonVideoPlayerDialog(
-            material = videoMat,
+            material = latestMat,
             course = course,
             onDismiss = { playingVideoMaterial = null },
-            onToggleBookmark = { viewModel.toggleBookmark(videoMat.id) }
+            onToggleBookmark = { viewModel.toggleBookmark(latestMat.id) },
+            onDownload = { viewModel.downloadMaterial(it) },
+            userEmail = currentUser?.email.orEmpty(),
+            localReadableFile = preparedLocalFile
         )
     }
 
-    // Interactive Document & Past Paper Viewer
+    // Interactive Document, Photo, Notes & PDF Viewer
     viewingDocumentMaterial?.let { docMat ->
+        val latestMat = materials.find { it.id == docMat.id } ?: docMat
         MaterialContentViewerDialog(
-            material = docMat,
-            courseCode = docMat.courseId,
+            material = latestMat,
+            courseCode = latestMat.courseId,
             onDismiss = { viewingDocumentMaterial = null },
             onDownload = { item ->
                 viewModel.downloadMaterial(item.id)
             },
             onToggleBookmark = { id ->
                 viewModel.toggleBookmark(id)
+            },
+            localReadableFile = preparedLocalFile,
+            isPreparingFile = isPreparingFile,
+            onPrepareAndOpenExternal = { mat ->
+                viewModel.prepareMaterialFile(mat) { res ->
+                    val file = res.getOrNull()
+                    if (file != null && file.exists()) {
+                        val mime = mat.mimeType.ifBlank {
+                            com.example.data.repository.MediaStorageManager.inferMimeType(file.name, mat.type)
+                        }
+                        com.example.data.repository.MediaStorageManager.openFileWithExternalApp(context, file, mime)
+                    } else if (mat.urlOrPath.startsWith("http", true)) {
+                        com.example.data.repository.MediaStorageManager.openUrlInBrowser(context, mat.urlOrPath)
+                    }
+                }
             }
         )
     }
@@ -845,6 +894,9 @@ private fun SubjectMaterialsListingView(
     searchQuery: String,
     selectedCategory: MaterialDirectoryCategory,
     isPrivateUnlocked: Boolean,
+    canDelete: Boolean = false,
+    canUpload: Boolean = true,
+    onDelete: (MaterialItem) -> Unit = {},
     onBookmark: (MaterialItem) -> Unit,
     onRequestUnlock: (MaterialItem) -> Unit,
     onUploadNew: () -> Unit,
@@ -862,6 +914,7 @@ private fun SubjectMaterialsListingView(
             MaterialDirectoryCategory.ALL -> true
             MaterialDirectoryCategory.PDF_DOCUMENTS -> item.type == MaterialType.DOCUMENT
             MaterialDirectoryCategory.VIDEOS -> item.type == MaterialType.VIDEO
+            MaterialDirectoryCategory.AUDIOS -> item.type == MaterialType.AUDIO
             MaterialDirectoryCategory.PHOTOS -> item.type == MaterialType.PHOTO
             MaterialDirectoryCategory.NOTES -> item.type == MaterialType.NOTES
             MaterialDirectoryCategory.PRIVATE_FACULTY -> item.isFacultyOnly
@@ -890,10 +943,13 @@ private fun SubjectMaterialsListingView(
                     ) {
                         Text(
                             text = "${subject.code} — ${subject.name}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary),
+                            modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onUploadNew) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = "Pakia", tint = IndigoPrimary)
+                        if (canUpload) {
+                            IconButton(onClick = onUploadNew) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = "Pakia", tint = IndigoPrimary)
+                            }
                         }
                     }
                     Text(
@@ -909,8 +965,8 @@ private fun SubjectMaterialsListingView(
 
             MaterialCard(
                 material = material,
-                canDelete = false,
-                onDelete = {},
+                canDelete = canDelete,
+                onDelete = { onDelete(material) },
                 onBookmark = { onBookmark(material) },
                 onPlayVideo = { videoItem ->
                     if (isRestricted) onRequestUnlock(videoItem) else onPlayVideo(videoItem)

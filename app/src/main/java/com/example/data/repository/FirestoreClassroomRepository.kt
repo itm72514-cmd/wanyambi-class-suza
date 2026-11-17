@@ -24,11 +24,12 @@ suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { continuat
 }
 
 /**
- * Basic Repository class managing classroom data storage in Firebase Firestore:
- * - User Profiles with Role-Based Access Control (Admin, Co-Admin, CR, Student)
- * - Academic Courses & Semester Curriculums
- * - Study Materials (Videos, Notes, PDFs, Whiteboard Photos)
- * - Scheduled Class Meetings & Announcements
+ * Repository class managing classroom data storage in Cloud Firestore:
+ * - User Profiles with Role-Based Access Control (Super Admin, Admin/Co-Admin, CR, Student)
+ * - Semesters & Academic Courses (`semesters`, `subjects`)
+ * - Study Materials (`study_materials`) with storagePath, mimeType, visibility, fileName
+ * - Scheduled Class Meetings (`class_meetings`), Announcements (`announcements`), Timetable (`timetable`)
+ * - Real-time Class Chat (`chat_messages`), Meeting Transcripts (`meeting_transcripts`), Settings (`class_settings`)
  */
 class FirestoreClassroomRepository(
     private val customFirestore: FirebaseFirestore? = null,
@@ -49,20 +50,21 @@ class FirestoreClassroomRepository(
 
     companion object {
         const val COLLECTION_USERS = "users"
-        const val COLLECTION_MATERIALS = "materials"
-        const val COLLECTION_COURSES = "courses"
-        const val COLLECTION_MEETINGS = "meetings"
+        const val COLLECTION_SEMESTERS = "semesters"
+        const val COLLECTION_COURSES = "subjects"
+        const val COLLECTION_MATERIALS = "study_materials"
+        const val COLLECTION_MEETINGS = "class_meetings"
         const val COLLECTION_ANNOUNCEMENTS = "announcements"
+        const val COLLECTION_TIMETABLE = "timetable"
+        const val COLLECTION_CHAT = "chat_messages"
         const val COLLECTION_TRANSCRIPTS = "meeting_transcripts"
+        const val COLLECTION_SETTINGS = "class_settings"
     }
 
     // =========================================================================
     // 1. USER PROFILES & ROLE-BASED ACCESS CONTROL (RBAC)
     // =========================================================================
 
-    /**
-     * Creates or updates a user profile with role-based access fields
-     */
     suspend fun saveUserProfile(profile: UserProfile): Result<Unit> = runCatching {
         val docRef = if (profile.id.isNotBlank()) {
             db.collection(COLLECTION_USERS).document(profile.id)
@@ -74,9 +76,6 @@ class FirestoreClassroomRepository(
         docRef.set(finalProfile.toMap(), SetOptions.merge()).awaitTask()
     }
 
-    /**
-     * Listens to real-time changes to a specific user's profile and permissions
-     */
     fun getUserProfileFlow(userId: String): Flow<UserProfile?> = callbackFlow {
         if (userId.isBlank()) {
             trySend(null)
@@ -101,9 +100,6 @@ class FirestoreClassroomRepository(
         awaitClose { listener.remove() }
     }
 
-    /**
-     * Fetches a single user profile once
-     */
     suspend fun getUserProfile(userId: String): Result<UserProfile?> = runCatching {
         if (userId.isBlank()) return@runCatching null
         val snapshot = db.collection(COLLECTION_USERS).document(userId).get().awaitTask()
@@ -114,13 +110,10 @@ class FirestoreClassroomRepository(
         }
     }
 
-    /**
-     * Real-time stream of all user profiles in the institution, optionally filtered by Role
-     */
     fun getUsersFlow(role: UserRole? = null): Flow<List<UserProfile>> = callbackFlow {
         var query: Query = db.collection(COLLECTION_USERS)
         if (role != null) {
-            query = query.whereEqualTo("role", role.name)
+            query = query.whereEqualTo("role", role.name.lowercase())
         }
 
         val listener = query.addSnapshotListener { snapshot, error ->
@@ -137,31 +130,35 @@ class FirestoreClassroomRepository(
         awaitClose { listener.remove() }
     }
 
-    /**
-     * Updates user role and custom permissions (Admin only operation)
-     */
     suspend fun updateUserRole(
         userId: String,
         newRole: UserRole,
         permissions: List<String> = emptyList()
     ): Result<Unit> = runCatching {
+        val roleString = when (newRole) {
+            UserRole.SUPER_ADMIN -> "superadmin"
+            UserRole.ADMIN, UserRole.CO_ADMIN -> "admin"
+            UserRole.CR -> "cr"
+            UserRole.STUDENT -> "student"
+        }
         val updates = mapOf(
-            "role" to newRole.name,
-            "permissions" to permissions,
-            "lastActiveEpochMs" to System.currentTimeMillis()
+            "role" to roleString,
+            "last_login_at" to System.currentTimeMillis()
         )
         db.collection(COLLECTION_USERS).document(userId).update(updates).awaitTask()
     }
 
-    /**
-     * Updates student approval status (Active, Pending, Blocked)
-     */
     suspend fun updateUserStatus(
         userId: String,
         status: StudentStatus
     ): Result<Unit> = runCatching {
+        val statusString = when (status) {
+            StudentStatus.ACTIVE -> "approved"
+            StudentStatus.PENDING -> "pending"
+            StudentStatus.BLOCKED -> "blocked"
+        }
         db.collection(COLLECTION_USERS).document(userId)
-            .update("status", status.name, "lastActiveEpochMs", System.currentTimeMillis())
+            .update("status", statusString)
             .awaitTask()
     }
 
@@ -169,9 +166,6 @@ class FirestoreClassroomRepository(
     // 2. STUDY MATERIALS REPOSITORY
     // =========================================================================
 
-    /**
-     * Saves or adds study material (Video, Notes, Photo, Document)
-     */
     suspend fun addMaterial(material: MaterialItem): Result<String> = runCatching {
         val docRef = if (material.id.isNotBlank()) {
             db.collection(COLLECTION_MATERIALS).document(material.id)
@@ -179,36 +173,11 @@ class FirestoreClassroomRepository(
             db.collection(COLLECTION_MATERIALS).document()
         }
 
-        val payload = mapOf(
-            "id" to docRef.id,
-            "courseId" to material.courseId,
-            "semesterId" to material.semesterId,
-            "title" to material.title,
-            "description" to material.description,
-            "type" to material.type.name,
-            "urlOrPath" to material.urlOrPath,
-            "authorName" to material.authorName,
-            "authorRole" to material.authorRole.name,
-            "uploadedAt" to material.uploadedAt,
-            "isApproved" to material.isApproved,
-            "viewsCount" to material.viewsCount,
-            "isBookmarked" to material.isBookmarked,
-            "isFacultyOnly" to material.isFacultyOnly,
-            "fileSizeMb" to material.fileSizeMb,
-            "isCompressed" to material.isCompressed,
-            "compressionSavingsPercent" to material.compressionSavingsPercent,
-            "localCachePath" to material.localCachePath,
-            "isSyncPending" to false,
-            "syncStatus" to SyncStatus.SYNCED.name
-        )
-
+        val payload = materialToMap(docRef.id, material)
         docRef.set(payload, SetOptions.merge()).awaitTask()
         docRef.id
     }
 
-    /**
-     * Real-time stream of materials filtered optionally by semester or course
-     */
     fun getMaterialsFlow(semesterId: String? = null, courseId: String? = null): Flow<List<MaterialItem>> = callbackFlow {
         var query: Query = db.collection(COLLECTION_MATERIALS)
         if (!semesterId.isNullOrBlank()) {
@@ -224,82 +193,152 @@ class FirestoreClassroomRepository(
                 return@addSnapshotListener
             }
             val items = snapshot?.documents?.mapNotNull { doc ->
-                val data = doc.data ?: return@mapNotNull null
-                val typeStr = data["type"] as? String ?: MaterialType.DOCUMENT.name
-                val type = try { MaterialType.valueOf(typeStr) } catch (e: Exception) { MaterialType.DOCUMENT }
-                val roleStr = data["authorRole"] as? String ?: UserRole.STUDENT.name
-                val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.STUDENT }
-
-                MaterialItem(
-                    id = doc.id,
-                    courseId = data["courseId"] as? String ?: "",
-                    semesterId = data["semesterId"] as? String ?: "",
-                    title = data["title"] as? String ?: "",
-                    description = data["description"] as? String ?: "",
-                    type = type,
-                    urlOrPath = data["urlOrPath"] as? String ?: "",
-                    authorName = data["authorName"] as? String ?: "",
-                    authorRole = role,
-                    uploadedAt = data["uploadedAt"] as? String ?: "",
-                    isApproved = data["isApproved"] as? Boolean ?: true,
-                    viewsCount = (data["viewsCount"] as? Number)?.toInt() ?: 0,
-                    isBookmarked = data["isBookmarked"] as? Boolean ?: false,
-                    isFacultyOnly = data["isFacultyOnly"] as? Boolean ?: false,
-                    fileSizeMb = (data["fileSizeMb"] as? Number)?.toDouble() ?: 0.0,
-                    isCompressed = data["isCompressed"] as? Boolean ?: false,
-                    compressionSavingsPercent = (data["compressionSavingsPercent"] as? Number)?.toInt() ?: 0,
-                    localCachePath = data["localCachePath"] as? String,
-                    isSyncPending = false,
-                    syncStatus = SyncStatus.SYNCED
-                )
-            } ?: emptyList()
+                doc.data?.let { materialFromMap(doc.id, it) }
+            }?.sortedByDescending { it.uploadedAtEpochMs } ?: emptyList()
             trySend(items)
         }
 
         awaitClose { listener.remove() }
     }
 
-    /**
-     * Deletes a study material document
-     */
     suspend fun deleteMaterial(materialId: String): Result<Unit> = runCatching {
         db.collection(COLLECTION_MATERIALS).document(materialId).delete().awaitTask()
     }
 
-    /**
-     * Toggles bookmark state on a material
-     */
     suspend fun toggleBookmark(materialId: String, isBookmarked: Boolean): Result<Unit> = runCatching {
         db.collection(COLLECTION_MATERIALS).document(materialId)
             .update("isBookmarked", isBookmarked)
             .awaitTask()
     }
 
-    // =========================================================================
-    // 3. COURSE SUBJECTS REPOSITORY
-    // =========================================================================
+    fun materialToMap(docId: String, material: MaterialItem): Map<String, Any?> = mapOf(
+        "id" to docId,
+        "courseId" to material.courseId,
+        "semesterId" to material.semesterId,
+        "title" to material.title,
+        "description" to material.description,
+        "type" to material.type.name,
+        "urlOrPath" to material.urlOrPath,
+        "storagePath" to material.storagePath,
+        "authorName" to material.authorName,
+        "authorRole" to material.authorRole.name,
+        "uploadedAt" to material.uploadedAt,
+        "uploadedAtEpochMs" to material.uploadedAtEpochMs,
+        "isApproved" to material.isApproved,
+        "viewsCount" to material.viewsCount,
+        "isBookmarked" to material.isBookmarked,
+        "isFacultyOnly" to material.isFacultyOnly,
+        "visibility" to if (material.isFacultyOnly) "faculty" else "public",
+        "fileSizeMb" to material.fileSizeMb,
+        "fileSizeBytes" to material.fileSizeBytes,
+        "isCompressed" to material.isCompressed,
+        "compressionSavingsPercent" to material.compressionSavingsPercent,
+        "mimeType" to material.mimeType,
+        "fileName" to material.fileName,
+        "contentText" to material.contentText,
+        "isSyncPending" to false,
+        "syncStatus" to SyncStatus.SYNCED.name
+    )
 
-    /**
-     * Saves or creates a course subject
-     */
-    suspend fun saveCourse(course: CourseSubject): Result<Unit> = runCatching {
-        val docRef = db.collection(COLLECTION_COURSES).document(course.id)
-        val payload = mapOf(
-            "id" to course.id,
-            "semesterId" to course.semesterId,
-            "code" to course.code,
-            "name" to course.name,
-            "lecturer" to course.lecturer,
-            "credits" to course.credits,
-            "description" to course.description,
-            "colorHex" to course.colorHex
+    fun materialFromMap(id: String, data: Map<String, Any?>): MaterialItem {
+        val typeStr = data["type"] as? String ?: MaterialType.DOCUMENT.name
+        val type = try { MaterialType.valueOf(typeStr) } catch (e: Exception) { MaterialType.DOCUMENT }
+        val roleStr = data["authorRole"] as? String ?: UserRole.STUDENT.name
+        val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.STUDENT }
+        val visibility = data["visibility"] as? String ?: if (data["isFacultyOnly"] == true) "faculty" else "public"
+        val isFaculty = data["isFacultyOnly"] as? Boolean ?: (visibility == "faculty")
+
+        return MaterialItem(
+            id = id,
+            courseId = data["courseId"] as? String ?: "",
+            semesterId = data["semesterId"] as? String ?: "",
+            title = data["title"] as? String ?: "",
+            description = data["description"] as? String ?: "",
+            type = type,
+            urlOrPath = data["urlOrPath"] as? String ?: "",
+            storagePath = data["storagePath"] as? String ?: "",
+            authorName = data["authorName"] as? String ?: "",
+            authorRole = role,
+            uploadedAt = data["uploadedAt"] as? String ?: "",
+            uploadedAtEpochMs = (data["uploadedAtEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis(),
+            isApproved = data["isApproved"] as? Boolean ?: true,
+            viewsCount = (data["viewsCount"] as? Number)?.toInt() ?: 0,
+            isBookmarked = data["isBookmarked"] as? Boolean ?: false,
+            isFacultyOnly = isFaculty,
+            visibility = visibility,
+            fileSizeMb = (data["fileSizeMb"] as? Number)?.toDouble() ?: 0.0,
+            fileSizeBytes = (data["fileSizeBytes"] as? Number)?.toLong() ?: 0L,
+            isCompressed = data["isCompressed"] as? Boolean ?: false,
+            compressionSavingsPercent = (data["compressionSavingsPercent"] as? Number)?.toInt() ?: 0,
+            localCachePath = null,
+            isSyncPending = false,
+            syncStatus = SyncStatus.SYNCED,
+            mimeType = data["mimeType"] as? String ?: "",
+            fileName = data["fileName"] as? String ?: "",
+            contentText = data["contentText"] as? String ?: ""
         )
-        docRef.set(payload, SetOptions.merge()).awaitTask()
     }
 
-    /**
-     * Real-time stream of courses for a semester
-     */
+    // =========================================================================
+    // 3. SEMESTERS & COURSE SUBJECTS REPOSITORY
+    // =========================================================================
+
+    suspend fun saveSemester(semester: SemesterInfo): Result<Unit> = runCatching {
+        val docRef = db.collection(COLLECTION_SEMESTERS).document(semester.id)
+        docRef.set(semesterToMap(semester), SetOptions.merge()).awaitTask()
+    }
+
+    fun semesterToMap(semester: SemesterInfo): Map<String, Any?> = mapOf(
+        "id" to semester.id,
+        "yearNumber" to semester.yearNumber,
+        "semesterNumber" to semester.semesterNumber,
+        "titleSwahili" to semester.titleSwahili,
+        "titleEnglish" to semester.titleEnglish,
+        "description" to semester.description,
+        "isVisible" to semester.isVisible
+    )
+
+    fun semesterFromMap(id: String, data: Map<String, Any?>): SemesterInfo = SemesterInfo(
+        id = id,
+        yearNumber = (data["yearNumber"] as? Number)?.toInt() ?: 1,
+        semesterNumber = (data["semesterNumber"] as? Number)?.toInt() ?: 1,
+        titleSwahili = data["titleSwahili"] as? String ?: "Muhula",
+        titleEnglish = data["titleEnglish"] as? String ?: "Semester",
+        description = data["description"] as? String ?: "",
+        isVisible = data["isVisible"] as? Boolean ?: true
+    )
+
+    suspend fun saveCourse(course: CourseSubject): Result<Unit> = runCatching {
+        val docRef = db.collection(COLLECTION_COURSES).document(course.id)
+        docRef.set(courseToMap(course), SetOptions.merge()).awaitTask()
+    }
+
+    suspend fun deleteCourse(courseId: String): Result<Unit> = runCatching {
+        db.collection(COLLECTION_COURSES).document(courseId).delete().awaitTask()
+    }
+
+    fun courseToMap(course: CourseSubject): Map<String, Any?> = mapOf(
+        "id" to course.id,
+        "semesterId" to course.semesterId,
+        "code" to course.code,
+        "name" to course.name,
+        "lecturer" to course.lecturer,
+        "credits" to course.credits,
+        "description" to course.description,
+        "colorHex" to course.colorHex
+    )
+
+    fun courseFromMap(id: String, data: Map<String, Any?>): CourseSubject = CourseSubject(
+        id = id,
+        semesterId = data["semesterId"] as? String ?: "",
+        code = data["code"] as? String ?: "",
+        name = data["name"] as? String ?: "",
+        lecturer = data["lecturer"] as? String ?: "",
+        credits = (data["credits"] as? Number)?.toInt() ?: 3,
+        description = data["description"] as? String ?: "",
+        colorHex = (data["colorHex"] as? Number)?.toLong() ?: 0xFF059669
+    )
+
     fun getCoursesFlow(semesterId: String? = null): Flow<List<CourseSubject>> = callbackFlow {
         var query: Query = db.collection(COLLECTION_COURSES)
         if (!semesterId.isNullOrBlank()) {
@@ -312,17 +351,7 @@ class FirestoreClassroomRepository(
                 return@addSnapshotListener
             }
             val courses = snapshot?.documents?.mapNotNull { doc ->
-                val data = doc.data ?: return@mapNotNull null
-                CourseSubject(
-                    id = doc.id,
-                    semesterId = data["semesterId"] as? String ?: "",
-                    code = data["code"] as? String ?: "",
-                    name = data["name"] as? String ?: "",
-                    lecturer = data["lecturer"] as? String ?: "",
-                    credits = (data["credits"] as? Number)?.toInt() ?: 3,
-                    description = data["description"] as? String ?: "",
-                    colorHex = (data["colorHex"] as? Number)?.toLong() ?: 0xFF4338CA
-                )
+                doc.data?.let { courseFromMap(doc.id, it) }
             } ?: emptyList()
             trySend(courses)
         }
@@ -331,42 +360,62 @@ class FirestoreClassroomRepository(
     }
 
     // =========================================================================
-    // 4. CLASS MEETINGS REPOSITORY
+    // 4. CLASS MEETINGS, ANNOUNCEMENTS, TIMETABLE & CHAT
     // =========================================================================
 
-    /**
-     * Saves a scheduled class meeting
-     */
     suspend fun saveMeeting(meeting: ClassMeeting): Result<Unit> = runCatching {
         val docRef = if (meeting.id.isNotBlank()) {
             db.collection(COLLECTION_MEETINGS).document(meeting.id)
         } else {
             db.collection(COLLECTION_MEETINGS).document()
         }
-
-        val payload = mapOf(
-            "id" to docRef.id,
-            "title" to meeting.title,
-            "description" to meeting.description,
-            "scheduledTime" to meeting.scheduledTime,
-            "duration" to meeting.duration,
-            "platform" to meeting.platform,
-            "meetLink" to meeting.meetLink,
-            "hostName" to meeting.hostName,
-            "isLive" to meeting.isLive,
-            "scheduledDateEpochMs" to meeting.scheduledDateEpochMs,
-            "dateDisplay" to meeting.dateDisplay,
-            "timeDisplay" to meeting.timeDisplay,
-            "courseCode" to meeting.courseCode,
-            "isCompleted" to meeting.isCompleted,
-            "createdByRole" to meeting.createdByRole.name
-        )
-        docRef.set(payload, SetOptions.merge()).awaitTask()
+        docRef.set(meetingToMap(docRef.id, meeting), SetOptions.merge()).awaitTask()
     }
 
-    /**
-     * Real-time stream of upcoming and past meetings
-     */
+    suspend fun deleteMeeting(meetingId: String): Result<Unit> = runCatching {
+        db.collection(COLLECTION_MEETINGS).document(meetingId).delete().awaitTask()
+    }
+
+    fun meetingToMap(id: String, meeting: ClassMeeting): Map<String, Any?> = mapOf(
+        "id" to id,
+        "title" to meeting.title,
+        "description" to meeting.description,
+        "scheduledTime" to meeting.scheduledTime,
+        "duration" to meeting.duration,
+        "platform" to meeting.platform,
+        "meetLink" to meeting.meetLink,
+        "hostName" to meeting.hostName,
+        "isLive" to meeting.isLive,
+        "scheduledDateEpochMs" to meeting.scheduledDateEpochMs,
+        "dateDisplay" to meeting.dateDisplay,
+        "timeDisplay" to meeting.timeDisplay,
+        "courseCode" to meeting.courseCode,
+        "isCompleted" to meeting.isCompleted,
+        "createdByRole" to meeting.createdByRole.name
+    )
+
+    fun meetingFromMap(id: String, data: Map<String, Any?>): ClassMeeting {
+        val roleStr = data["createdByRole"] as? String ?: UserRole.ADMIN.name
+        val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.ADMIN }
+        return ClassMeeting(
+            id = id,
+            title = data["title"] as? String ?: "",
+            description = data["description"] as? String ?: "",
+            scheduledTime = data["scheduledTime"] as? String ?: "Leo saa 17:00",
+            duration = data["duration"] as? String ?: "Dakika 60",
+            platform = data["platform"] as? String ?: "Google Meet",
+            meetLink = data["meetLink"] as? String ?: "",
+            hostName = data["hostName"] as? String ?: "",
+            isLive = data["isLive"] as? Boolean ?: false,
+            scheduledDateEpochMs = (data["scheduledDateEpochMs"] as? Number)?.toLong() ?: 0L,
+            dateDisplay = data["dateDisplay"] as? String ?: "Leo",
+            timeDisplay = data["timeDisplay"] as? String ?: "17:00",
+            courseCode = data["courseCode"] as? String,
+            isCompleted = data["isCompleted"] as? Boolean ?: false,
+            createdByRole = role
+        )
+    }
+
     fun getMeetingsFlow(): Flow<List<ClassMeeting>> = callbackFlow {
         val listener = db.collection(COLLECTION_MEETINGS)
             .orderBy("scheduledDateEpochMs", Query.Direction.ASCENDING)
@@ -376,27 +425,7 @@ class FirestoreClassroomRepository(
                     return@addSnapshotListener
                 }
                 val meetings = snapshot?.documents?.mapNotNull { doc ->
-                    val data = doc.data ?: return@mapNotNull null
-                    val roleStr = data["createdByRole"] as? String ?: UserRole.ADMIN.name
-                    val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.ADMIN }
-
-                    ClassMeeting(
-                        id = doc.id,
-                        title = data["title"] as? String ?: "",
-                        description = data["description"] as? String ?: "",
-                        scheduledTime = data["scheduledTime"] as? String ?: "Leo saa 17:00",
-                        duration = data["duration"] as? String ?: "Dakika 60",
-                        platform = data["platform"] as? String ?: "Google Meet",
-                        meetLink = data["meetLink"] as? String ?: "",
-                        hostName = data["hostName"] as? String ?: "",
-                        isLive = data["isLive"] as? Boolean ?: false,
-                        scheduledDateEpochMs = (data["scheduledDateEpochMs"] as? Number)?.toLong() ?: 0L,
-                        dateDisplay = data["dateDisplay"] as? String ?: "Leo",
-                        timeDisplay = data["timeDisplay"] as? String ?: "17:00",
-                        courseCode = data["courseCode"] as? String,
-                        isCompleted = data["isCompleted"] as? Boolean ?: false,
-                        createdByRole = role
-                    )
+                    doc.data?.let { meetingFromMap(doc.id, it) }
                 } ?: emptyList()
                 trySend(meetings)
             }
@@ -404,13 +433,92 @@ class FirestoreClassroomRepository(
         awaitClose { listener.remove() }
     }
 
+    fun announcementToMap(a: Announcement): Map<String, Any?> = mapOf(
+        "id" to a.id,
+        "title" to a.title,
+        "content" to a.content,
+        "date" to a.date,
+        "isUrgent" to a.isUrgent,
+        "author" to a.author,
+        "createdAtEpochMs" to System.currentTimeMillis()
+    )
+
+    fun announcementFromMap(id: String, data: Map<String, Any?>): Announcement = Announcement(
+        id = id,
+        title = data["title"] as? String ?: "",
+        content = data["content"] as? String ?: "",
+        date = data["date"] as? String ?: "Sasa hivi",
+        isUrgent = data["isUrgent"] as? Boolean ?: false,
+        author = data["author"] as? String ?: "Msimamizi"
+    )
+
+    fun timetableToMap(slot: TimetableSlot): Map<String, Any?> = mapOf(
+        "id" to slot.id,
+        "dayOfWeek" to slot.dayOfWeek,
+        "timeSlot" to slot.timeSlot,
+        "courseCode" to slot.courseCode,
+        "courseName" to slot.courseName,
+        "venue" to slot.venue,
+        "lecturer" to slot.lecturer
+    )
+
+    fun timetableFromMap(id: String, data: Map<String, Any?>): TimetableSlot = TimetableSlot(
+        id = id,
+        dayOfWeek = data["dayOfWeek"] as? String ?: "",
+        timeSlot = data["timeSlot"] as? String ?: "",
+        courseCode = data["courseCode"] as? String ?: "",
+        courseName = data["courseName"] as? String ?: "",
+        venue = data["venue"] as? String ?: "",
+        lecturer = data["lecturer"] as? String ?: ""
+    )
+
+    fun chatMessageToMap(msg: ChatMessage): Map<String, Any?> {
+        val base = mutableMapOf<String, Any?>(
+            "id" to msg.id,
+            "sender_id" to msg.senderId,
+            "sender_name" to msg.senderName,
+            "sender_role" to msg.senderRole.name,
+            "text" to msg.text,
+            "timestamp" to msg.timestamp,
+            "timestamp_epoch_ms" to msg.timestampEpochMs,
+            "is_reported" to msg.isReported,
+            "is_deleted" to msg.isDeleted
+        )
+        msg.attachmentType?.let { base["attachment_type"] = it.name }
+        msg.attachmentTitle?.let { base["attachment_title"] = it }
+        msg.attachmentUrl?.let { base["attachment_url"] = it }
+        msg.attachmentMimeType?.let { base["attachment_mime_type"] = it }
+        return base
+    }
+
+    fun chatMessageFromMap(id: String, data: Map<String, Any?>): ChatMessage {
+        val roleStr = data["sender_role"] as? String ?: UserRole.STUDENT.name
+        val role = try { UserRole.valueOf(roleStr) } catch (e: Exception) { UserRole.STUDENT }
+        val attachStr = data["attachment_type"] as? String
+        val attachType = attachStr?.let {
+            try { MaterialType.valueOf(it) } catch (e: Exception) { null }
+        }
+        return ChatMessage(
+            id = id,
+            senderId = data["sender_id"] as? String ?: "",
+            senderName = data["sender_name"] as? String ?: "Mwanafunzi",
+            senderRole = role,
+            text = data["text"] as? String ?: "",
+            timestamp = data["timestamp"] as? String ?: "",
+            isReported = data["is_reported"] as? Boolean ?: false,
+            isDeleted = data["is_deleted"] as? Boolean ?: false,
+            attachmentType = attachType,
+            attachmentTitle = data["attachment_title"] as? String,
+            attachmentUrl = data["attachment_url"] as? String,
+            attachmentMimeType = data["attachment_mime_type"] as? String,
+            timestampEpochMs = (data["timestamp_epoch_ms"] as? Number)?.toLong() ?: System.currentTimeMillis()
+        )
+    }
+
     // =========================================================================
     // 5. MEETING TRANSCRIPTS REPOSITORY
     // =========================================================================
 
-    /**
-     * Saves a captured audio meeting discussion transcript to Firestore
-     */
     suspend fun saveMeetingTranscript(transcript: MeetingTranscript): Result<Unit> = runCatching {
         val docRef = if (transcript.id.isNotBlank()) {
             db.collection(COLLECTION_TRANSCRIPTS).document(transcript.id)
@@ -422,9 +530,6 @@ class FirestoreClassroomRepository(
         docRef.set(finalTranscript.toMap(), SetOptions.merge()).awaitTask()
     }
 
-    /**
-     * Real-time stream of meeting transcripts for group reference
-     */
     fun getMeetingTranscriptsFlow(meetingId: String? = null): Flow<List<MeetingTranscript>> = callbackFlow {
         val collection = db.collection(COLLECTION_TRANSCRIPTS)
         val query = if (!meetingId.isNullOrBlank()) {
@@ -448,16 +553,10 @@ class FirestoreClassroomRepository(
         awaitClose { listener.remove() }
     }
 
-    /**
-     * Deletes a meeting transcript
-     */
     suspend fun deleteMeetingTranscript(transcriptId: String): Result<Unit> = runCatching {
         db.collection(COLLECTION_TRANSCRIPTS).document(transcriptId).delete().awaitTask()
     }
 
-    /**
-     * Seeds initial classroom data if Firestore is currently empty
-     */
     suspend fun seedInitialDataIfEmpty(
         users: List<UserProfile>,
         courses: List<CourseSubject>,

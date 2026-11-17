@@ -41,6 +41,8 @@ fun ClassroomApp(
     val syncState by viewModel.syncState.collectAsState()
     val pendingSyncCount by viewModel.pendingSyncCount.collectAsState()
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsState()
+    val isUploading by viewModel.isUploading.collectAsState()
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
@@ -358,6 +360,48 @@ fun ClassroomApp(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Live Upload Progress Banner across screens
+                if (isUploading) {
+                    val pct = ((uploadProgress ?: 0f) * 100).toInt()
+                    Surface(
+                        color = IndigoContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Inapakia faili kwenye wingu (Firebase Storage)...",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = IndigoPrimary
+                                    )
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = IndigoPrimary
+                                    )
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            LinearProgressIndicator(
+                                progress = { uploadProgress ?: 0f },
+                                color = IndigoPrimary,
+                                modifier = Modifier.fillMaxWidth().height(4.dp)
                             )
                         }
                     }
@@ -746,6 +790,19 @@ fun ClassroomApp(
             onUpload = { courseId, semId, title, desc, type, url, isFacultyOnly ->
                 viewModel.uploadMaterial(courseId, semId, title, desc, type, url, isFacultyOnly, context = context)
                 showUploadDialog = false
+            },
+            onUploadDeviceFile = { courseId, semId, title, desc, type, fileUri, isFacultyOnly ->
+                showUploadDialog = false
+                viewModel.uploadDeviceMaterial(
+                    context = context,
+                    courseId = courseId,
+                    semesterId = semId,
+                    title = title,
+                    description = desc,
+                    type = type,
+                    fileUri = fileUri,
+                    isFacultyOnly = isFacultyOnly
+                )
             }
         )
     }

@@ -5,6 +5,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function userDoc() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
     function isSuperDoc() {
       return exists(userDoc())
         && get(userDoc()).data.role == 'superadmin'
@@ -14,6 +18,12 @@ service cloud.firestore {
     function isStaffDoc() {
       return exists(userDoc())
         && get(userDoc()).data.role in ['superadmin', 'admin', 'coadmin', 'co_admin']
+        && get(userDoc()).data.status == 'approved';
+    }
+
+    function isCrDoc() {
+      return exists(userDoc())
+        && get(userDoc()).data.role == 'cr'
         && get(userDoc()).data.status == 'approved';
     }
 
@@ -27,10 +37,6 @@ service cloud.firestore {
         request.auth.token.superadmin == true ||
         isStaffDoc()
       );
-    }
-
-    function userDoc() {
-      return /databases/$(database)/documents/users/$(request.auth.uid);
     }
 
     function isUserApproved() {
@@ -48,11 +54,38 @@ service cloud.firestore {
     match /users/{userId} {
       allow read: if (isAuthenticated() && request.auth.uid == userId) || isStaff();
       allow create: if isAuthenticated() && request.auth.uid == userId
-        && request.resource.data.keys().hasOnly(['name', 'email', 'reg_no', 'year', 'role', 'status', 'device_id', 'avatar_id', 'registered_at'])
+        && request.resource.data.keys().hasAll(['name', 'email', 'reg_no', 'year', 'role', 'status', 'device_id', 'avatar_id', 'registered_at'])
+        && request.resource.data.keys().hasOnly([
+          'id', 'name', 'email', 'reg_no', 'year', 'role', 'status',
+          'device_id', 'avatar_id', 'registered_at', 'phone', 'bio',
+          'specialization', 'profile_photo_uri', 'last_login_at'
+        ])
         && request.resource.data.role == 'student'
         && request.resource.data.status == 'pending'
         && request.resource.data.email == request.auth.token.email;
-      allow update, delete: if isSuper();
+      allow update: if isSuper()
+        || (isStaff()
+          && resource.data.role != 'superadmin'
+          && request.resource.data.role != 'superadmin'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'device_id', 'role']))
+        || (isAuthenticated()
+          && request.auth.uid == userId
+          && (
+            request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'phone', 'bio', 'specialization', 'avatar_id', 'profile_photo_uri', 'last_login_at'
+            ])
+            || (
+              (!('device_id' in resource.data) || resource.data.device_id == '')
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['device_id', 'last_login_at'])
+            )
+          ));
+      allow delete: if isSuper();
+    }
+
+    // --- SEMESTERS COLLECTION ---
+    match /semesters/{semesterId} {
+      allow read: if isStaff() || approvedAndBound();
+      allow create, update, delete: if isStaff();
     }
 
     // --- SUBJECTS COLLECTION ---
@@ -64,6 +97,25 @@ service cloud.firestore {
     // --- STUDY MATERIALS COLLECTION ---
     match /study_materials/{materialId} {
       allow read: if isStaff() || (approvedAndBound() && resource.data.visibility != 'faculty');
+      allow create, update: if isStaff() || (isCrDoc() && request.resource.data.visibility != 'faculty');
+      allow delete: if isStaff();
+    }
+
+    // --- ANNOUNCEMENTS COLLECTION ---
+    match /announcements/{announcementId} {
+      allow read: if isStaff() || approvedAndBound();
+      allow create, update, delete: if isStaff() || isCrDoc();
+    }
+
+    // --- TIMETABLE COLLECTION ---
+    match /timetable/{slotId} {
+      allow read: if isStaff() || approvedAndBound();
+      allow create, update, delete: if isStaff() || isCrDoc();
+    }
+
+    // --- CLASS SETTINGS COLLECTION ---
+    match /class_settings/{settingId} {
+      allow read: if isStaff() || approvedAndBound();
       allow create, update: if isStaff();
       allow delete: if isSuper();
     }
@@ -77,7 +129,7 @@ service cloud.firestore {
     // --- CLASS MEETINGS COLLECTION ---
     match /class_meetings/{meetingId} {
       allow read: if isStaff() || approvedAndBound();
-      allow create, update, delete: if isStaff();
+      allow create, update, delete: if isStaff() || isCrDoc();
     }
 
     // --- CHAT MESSAGES COLLECTION ---
@@ -85,7 +137,13 @@ service cloud.firestore {
       allow read: if isStaff() || approvedAndBound();
       allow create: if (isStaff() || approvedAndBound())
         && request.resource.data.sender_id == request.auth.uid
-        && request.resource.data.keys().hasOnly(['sender_id', 'sender_name', 'sender_role', 'text', 'timestamp', 'is_reported', 'is_deleted']);
+        && request.resource.data.keys().hasAll(['sender_id', 'sender_name', 'sender_role', 'text'])
+        && request.resource.data.keys().hasOnly([
+          'id', 'sender_id', 'sender_name', 'sender_role', 'text',
+          'timestamp', 'timestamp_epoch_ms', 'attachment_type',
+          'attachment_title', 'attachment_url', 'attachment_mime_type',
+          'is_reported', 'is_deleted'
+        ]);
       allow update: if isStaff() || (
         isAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_reported'])
       );

@@ -3,6 +3,10 @@ package com.example.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,8 +34,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.*
+import com.example.data.repository.MediaStorageManager
 import com.example.ui.ClassroomViewModel
+import com.example.ui.components.MaterialContentViewerDialog
 import com.example.ui.theme.*
+import java.io.File
 
 /**
  * Comprehensive Student Account & Profile Screen:
@@ -54,10 +61,38 @@ fun StudentAccountProfileDialog(
     val studentProfile by viewModel.studentProfile.collectAsState()
     val fcmToken by viewModel.fcmToken.collectAsState()
     val materials by viewModel.materials.collectAsState()
+    val courses by viewModel.courses.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
+    val isUploading by viewModel.isUploading.collectAsState()
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
 
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var selectedProfileTab by remember { mutableIntStateOf(0) } // 0 = Wasifu & Masomo, 1 = Arifa za FCM, 2 = Vitu Vilivyohifadhiwa
+    var playingVideoMaterial by remember { mutableStateOf<MaterialItem?>(null) }
+    var viewingDocumentMaterial by remember { mutableStateOf<MaterialItem?>(null) }
+    var preparedLocalFile by remember { mutableStateOf<File?>(null) }
+    var isPreparingFile by remember { mutableStateOf(false) }
+
+    val activeTargetMaterial = playingVideoMaterial ?: viewingDocumentMaterial
+    LaunchedEffect(activeTargetMaterial?.id, activeTargetMaterial?.localCachePath, activeTargetMaterial?.isDownloaded) {
+        val target = activeTargetMaterial
+        preparedLocalFile = null
+        if (target != null && (
+                target.isDownloaded ||
+                    target.localCachePath != null ||
+                    target.contentText.isNotBlank() ||
+                    target.urlOrPath.startsWith(com.example.data.repository.MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+                )
+        ) {
+            isPreparingFile = true
+            viewModel.prepareMaterialFile(target) { res ->
+                preparedLocalFile = res.getOrNull()
+                isPreparingFile = false
+            }
+        } else {
+            isPreparingFile = false
+        }
+    }
 
     val bookmarkedMaterials = materials.filter { it.isBookmarked }
     val upcomingMeetings = meetings.filter { !it.isCompleted }
@@ -144,9 +179,29 @@ fun StudentAccountProfileDialog(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     val photoUri = studentProfile.profilePhotoUri
-                                    if (!photoUri.isNullOrBlank() && photoUri.startsWith("http")) {
+                                    val resolvedPhotoModel by produceState<Any?>(
+                                        initialValue = photoUri?.takeIf {
+                                            it.startsWith("http", true) || it.startsWith("content://", true) || it.startsWith("file://", true)
+                                        },
+                                        key1 = photoUri
+                                    ) {
+                                        value = when {
+                                            photoUri.isNullOrBlank() -> null
+                                            photoUri.startsWith(com.example.data.repository.MediaStorageManager.FIRESTORE_CLOUD_PREFIX) ->
+                                                com.example.data.repository.MediaStorageManager.resolveCloudUriToLocalFile(
+                                                    context,
+                                                    photoUri,
+                                                    "avatar_${studentProfile.id}.jpg"
+                                                )
+                                            photoUri.startsWith("http", true) ||
+                                                photoUri.startsWith("content://", true) ||
+                                                photoUri.startsWith("file://", true) -> photoUri
+                                            else -> null
+                                        }
+                                    }
+                                    if (resolvedPhotoModel != null) {
                                         coil.compose.AsyncImage(
-                                            model = photoUri,
+                                            model = resolvedPhotoModel,
                                             contentDescription = "Picha ya Wasifu",
                                             modifier = Modifier.fillMaxSize().clip(CircleShape),
                                             contentScale = androidx.compose.ui.layout.ContentScale.Crop
@@ -289,6 +344,13 @@ fun StudentAccountProfileDialog(
                             if (showAvatarPickerDialog) {
                                 ProfileAvatarSelectionDialog(
                                     currentAvatarUri = studentProfile.profilePhotoUri,
+                                    isUploading = isUploading,
+                                    uploadProgress = uploadProgress ?: 0f,
+                                    onPickGalleryPhoto = { uri ->
+                                        viewModel.uploadProfilePhotoFromUri(context, uri) { success, _ ->
+                                            if (success) showAvatarPickerDialog = false
+                                        }
+                                    },
                                     onSelectAvatar = { newUri ->
                                         viewModel.updateProfilePhoto(newUri)
                                         showAvatarPickerDialog = false
@@ -748,11 +810,24 @@ fun StudentAccountProfileDialog(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 6.dp),
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    if (mat.type == MaterialType.VIDEO || mat.type == MaterialType.AUDIO) {
+                                                        playingVideoMaterial = mat
+                                                    } else {
+                                                        viewingDocumentMaterial = mat
+                                                    }
+                                                }
+                                                .padding(vertical = 6.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(
-                                                imageVector = if (mat.type == MaterialType.VIDEO) Icons.Default.PlayCircle else Icons.Default.Description,
+                                                imageVector = when (mat.type) {
+                                                    MaterialType.VIDEO -> Icons.Default.PlayCircle
+                                                    MaterialType.AUDIO -> Icons.Default.GraphicEq
+                                                    MaterialType.PHOTO -> Icons.Default.Image
+                                                    else -> Icons.Default.Description
+                                                },
                                                 contentDescription = null,
                                                 tint = IndigoPrimary,
                                                 modifier = Modifier.size(20.dp)
@@ -762,6 +837,7 @@ fun StudentAccountProfileDialog(
                                                 Text(text = mat.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                                                 Text(text = "${mat.courseId} • ${mat.authorName}", fontSize = 10.sp, color = TextMutedDark)
                                             }
+                                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(16.dp))
                                         }
                                     }
                                 }
@@ -808,7 +884,11 @@ fun StudentAccountProfileDialog(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 6.dp),
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable(enabled = mt.meetLink.isNotBlank()) {
+                                                    MediaStorageManager.openUrlInBrowser(context, mt.meetLink)
+                                                }
+                                                .padding(vertical = 6.dp, horizontal = 4.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Icon(Icons.Default.VideoCall, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
@@ -816,6 +896,9 @@ fun StudentAccountProfileDialog(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(text = mt.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                                                 Text(text = "${mt.dateDisplay} saa ${mt.timeDisplay} • ${mt.platform}", fontSize = 10.sp, color = TextMutedDark)
+                                            }
+                                            if (mt.meetLink.isNotBlank()) {
+                                                Icon(Icons.Default.OpenInNew, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                     }
@@ -980,19 +1063,70 @@ fun StudentAccountProfileDialog(
             }
         )
     }
+
+    playingVideoMaterial?.let { videoMat ->
+        val latestMat = materials.find { it.id == videoMat.id } ?: videoMat
+        val course = courses.find { it.id == latestMat.courseId }
+        LessonVideoPlayerDialog(
+            material = latestMat,
+            course = course,
+            onDismiss = { playingVideoMaterial = null },
+            onToggleBookmark = { viewModel.toggleBookmark(it) },
+            onDownload = { viewModel.downloadMaterial(it) },
+            userEmail = currentUser?.email.orEmpty(),
+            localReadableFile = preparedLocalFile
+        )
+    }
+
+    viewingDocumentMaterial?.let { docMat ->
+        val latestMat = materials.find { it.id == docMat.id } ?: docMat
+        val course = courses.find { it.id == latestMat.courseId }
+        MaterialContentViewerDialog(
+            material = latestMat,
+            courseCode = course?.code ?: latestMat.courseId,
+            onDismiss = { viewingDocumentMaterial = null },
+            onDownload = { viewModel.downloadMaterial(it.id) },
+            onToggleBookmark = { viewModel.toggleBookmark(it) },
+            localReadableFile = preparedLocalFile,
+            isPreparingFile = isPreparingFile,
+            onPrepareAndOpenExternal = { mat ->
+                viewModel.prepareMaterialFile(mat) { res ->
+                    val file = res.getOrNull()
+                    if (file != null && file.exists()) {
+                        val mime = mat.mimeType.ifBlank {
+                            MediaStorageManager.inferMimeType(file.name, mat.type)
+                        }
+                        MediaStorageManager.openFileWithExternalApp(context, file, mime)
+                    } else if (mat.urlOrPath.startsWith("http", true)) {
+                        MediaStorageManager.openUrlInBrowser(context, mat.urlOrPath)
+                    }
+                }
+            }
+        )
+    }
 }
 
 /**
  * Avatar & Profile Photo Selection Dialog
- * Allows students and admins to choose an avatar preset or provide a custom image URL
+ * Allows students and admins to pick a real photo from phone gallery, choose an avatar preset, or provide an image URL.
  */
 @Composable
 fun ProfileAvatarSelectionDialog(
     currentAvatarUri: String?,
     onSelectAvatar: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    isUploading: Boolean = false,
+    uploadProgress: Float = 0f,
+    onPickGalleryPhoto: ((Uri) -> Unit)? = null
 ) {
     var customUrl by remember { mutableStateOf(if (currentAvatarUri?.startsWith("http") == true) currentAvatarUri else "") }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onPickGalleryPhoto?.invoke(uri)
+        }
+    }
 
     val presetAvatars = listOf(
         Triple("avatar_amina", "Amina Ally", 0xFF4338CA),
@@ -1019,8 +1153,35 @@ fun ProfileAvatarSelectionDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (onPickGalleryPhoto != null) {
+                    Button(
+                        onClick = {
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = !isUploading,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("pick_profile_photo_gallery_btn")
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (isUploading) "Inapakia picha ${(uploadProgress * 100).toInt()}%..." else "Chagua Picha Kutoka Gallery ya Simu",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                    if (isUploading) {
+                        LinearProgressIndicator(
+                            progress = { uploadProgress },
+                            color = EmeraldAccent,
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                        )
+                    }
+                }
+
                 Text(
-                    text = "Chagua avatar inayokufaa au weka URL ya picha yako ili utambulike darasani:",
+                    text = "Au chagua avatar ya darasa:",
                     style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
                 )
 
@@ -1029,7 +1190,7 @@ fun ProfileAvatarSelectionDialog(
                     columns = androidx.compose.foundation.lazy.grid.GridCells.Fixed(4),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(180.dp),
+                        .height(170.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1096,9 +1257,10 @@ fun ProfileAvatarSelectionDialog(
                         onSelectAvatar(customUrl.trim())
                     }
                 },
+                enabled = customUrl.isNotBlank() && !isUploading,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
             ) {
-                Text("Tumia Picha Hii", fontWeight = FontWeight.Bold)
+                Text("Tumia URL Hii", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {

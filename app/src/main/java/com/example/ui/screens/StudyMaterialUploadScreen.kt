@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.*
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -21,22 +26,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.CourseSubject
 import com.example.data.model.MaterialType
-import com.example.data.model.SemesterInfo
 import com.example.data.model.UserRole
+import com.example.data.repository.MediaStorageManager
+import com.example.data.repository.PickedFileInfo
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
 
+private enum class UploadSourceMode {
+    DEVICE_FILE,
+    INTERNET_URL,
+    TEXT_NOTES
+}
+
 /**
- * Screen for uploading study materials (PDFs, images, links, notes) to a specific semester
- * with direct insertion into the local SQLite Room database.
+ * Screen for uploading real study materials (Videos, Audio, Photos, PDF/DOCX Documents, and Text Notes)
+ * from device storage to Firebase Storage + Cloud Firestore, or via verified Internet URLs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,6 +64,8 @@ fun StudyMaterialUploadScreen(
     val semesters by viewModel.semesters.collectAsState()
     val courses by viewModel.courses.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
+    val isUploading by viewModel.isUploading.collectAsState()
+    val uploadProgress by viewModel.uploadProgress.collectAsState()
 
     val isAdmin = currentUser?.role?.isAdmin == true
     val isCR = currentUser?.role == UserRole.CR
@@ -59,49 +74,96 @@ fun StudyMaterialUploadScreen(
     var selectedSemesterId by remember { mutableStateOf(initialSemesterId) }
     var selectedCourseId by remember {
         mutableStateOf(
-            initialCourseId ?: courses.firstOrNull { it.semesterId == initialSemesterId }?.id ?: "CS101"
+            initialCourseId ?: courses.firstOrNull { it.semesterId == initialSemesterId }?.id ?: ""
         )
     }
     var selectedType by remember { mutableStateOf(MaterialType.DOCUMENT) }
+    var sourceMode by remember { mutableStateOf(UploadSourceMode.DEVICE_FILE) }
+
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
-    var urlOrPath by remember { mutableStateOf("") }
+    var urlInput by remember { mutableStateOf("") }
+    var notesBody by remember { mutableStateOf("") }
     var isFacultyOnly by remember { mutableStateOf(false) }
+    var pickedFileInfo by remember { mutableStateOf<PickedFileInfo?>(null) }
 
-    // Direct Upload & Video Compression States
-    var isDirectDeviceUpload by remember { mutableStateOf(true) }
-    var originalFileSizeMb by remember { mutableDoubleStateOf(68.5) }
-    var isCompressed by remember { mutableStateOf(false) }
-    var isCompressing by remember { mutableStateOf(false) }
-    var compressionProgress by remember { mutableFloatStateOf(0f) }
-    var compressedSizeMb by remember { mutableDoubleStateOf(16.4) }
-    var compressionSavingsPercent by remember { mutableIntStateOf(76) }
-
-    var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // Dropdown expanded states
     var semesterDropdownExpanded by remember { mutableStateOf(false) }
     var courseDropdownExpanded by remember { mutableStateOf(false) }
 
-    // Available courses for currently selected semester
     val availableCourses = remember(selectedSemesterId, courses) {
         courses.filter { it.semesterId == selectedSemesterId }
     }
 
-    // Auto-update selected course if current course is not in the new semester
-    LaunchedEffect(selectedSemesterId) {
+    LaunchedEffect(selectedSemesterId, courses) {
         val courseInSem = courses.firstOrNull { it.semesterId == selectedSemesterId }
         if (availableCourses.none { it.id == selectedCourseId }) {
             selectedCourseId = courseInSem?.id ?: ""
         }
     }
 
-    BackHandler {
-        onNavigateBack()
+    fun onUriSelected(uri: Uri?) {
+        if (uri == null) return
+        val info = MediaStorageManager.inspectUri(context, uri, selectedType)
+        pickedFileInfo = info
+        selectedType = info.detectedType
+        if (title.isBlank()) {
+            title = info.fileName.substringBeforeLast('.').replace('_', ' ').replace('-', ' ')
+        }
+        errorMessage = null
     }
 
-    val scrollState = rememberScrollState()
+    // Zero-permission Android system document & media pickers
+    val openDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        onUriSelected(uri)
+    }
+
+    val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        onUriSelected(uri)
+    }
+
+    fun launchPickerForCurrentType() {
+        errorMessage = null
+        when (selectedType) {
+            MaterialType.PHOTO -> {
+                pickVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }
+            MaterialType.VIDEO -> {
+                pickVisualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            }
+            MaterialType.AUDIO -> {
+                openDocumentLauncher.launch(arrayOf("audio/*"))
+            }
+            MaterialType.DOCUMENT, MaterialType.NOTES -> {
+                openDocumentLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/msword",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.ms-powerpoint",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "application/vnd.ms-excel",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "text/plain",
+                        "*/*"
+                    )
+                )
+            }
+        }
+    }
+
+    BackHandler(enabled = !isUploading) {
+        onNavigateBack()
+    }
 
     Scaffold(
         topBar = {
@@ -109,197 +171,149 @@ fun StudyMaterialUploadScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Pakia Nyenzo ya Masomo",
+                            text = "Pakia Nyenzo Halisi",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimaryDark
                             )
                         )
                         Text(
-                            text = "Hifadhi kwenye SQLite Room Database",
+                            text = "Wanyambi Cloud • Video, Sauti, Picha & Nyaraka",
                             style = MaterialTheme.typography.labelSmall.copy(color = IndigoPrimary)
                         )
                     }
                 },
                 navigationIcon = {
                     IconButton(
-                        onClick = onNavigateBack,
-                        modifier = Modifier.testTag("upload_back_button")
+                        onClick = { if (!isUploading) onNavigateBack() },
+                        enabled = !isUploading,
+                        modifier = Modifier.testTag("upload_back_btn")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Rudi Nyuma",
-                            tint = TextPrimaryDark
-                        )
-                    }
-                },
-                actions = {
-                    // Room Database indicator pill
-                    Surface(
-                        color = IndigoContainer,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.padding(end = 12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Storage,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Room DB",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndigoPrimary
-                                )
-                            )
-                        }
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Rudi Nyuma")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceLight)
             )
-        },
-        modifier = modifier
+        }
     ) { innerPadding ->
         Column(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxSize()
+                .background(SurfaceVariantLight)
                 .padding(innerPadding)
-                .background(BackgroundLight)
-                .verticalScroll(scrollState)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Header Info Card
+            // Header Banner
             Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoLight)))
+                        .padding(18.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.linearGradient(
-                                    listOf(IndigoPrimary, IndigoAccent)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CloudUpload,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = when {
+                                    isAdmin -> "Msimamizi / Co-Admin Upload"
+                                    isCR -> "Class Representative (CR) Upload"
+                                    else -> "Mchango wa Mwanafunzi"
+                                },
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
                                 )
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.CloudUpload,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Kuingiza Nyenzo ya Masomo",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Nyenzo hii itahifadhiwa kwenye jedwali la 'study_materials' kwenye hifadhidata ya kifaa kwa ajili ya semester husika.",
-                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                        )
+                            )
+                            Text(
+                                text = "Chagua faili moja kwa moja kutoka kwenye simu yako au weka kiungo halali cha mtandao ili wanafunzi wote wapate papo hapo.",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    color = Color.White.copy(alpha = 0.88f)
+                                ),
+                                modifier = Modifier.padding(top = 2.dp)
+                            )
+                        }
                     }
                 }
             }
 
-            // Target Semester Picker
+            // Card 1: Semester & Course Selection
             Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                 shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Text(
-                        text = "1. Chagua Muhula Unaolengwa (Target Semester)",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        text = "1. Chagua Muhula na Somo Husika",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoPrimary
+                        )
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
 
-                    val currentSemInfo = semesters.find { it.id == selectedSemesterId }
-
-                    Box {
-                        OutlinedCard(
-                            onClick = { semesterDropdownExpanded = true },
+                    val selectedSem = semesters.find { it.id == selectedSemesterId }
+                    ExposedDropdownMenuBox(
+                        expanded = semesterDropdownExpanded,
+                        onExpandedChange = { if (!isUploading) semesterDropdownExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedSem?.let { "${it.id}: Mwaka ${it.yearNumber} - ${it.titleSwahili}" } ?: selectedSemesterId,
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Muhula (Semester)") },
+                            leadingIcon = { Icon(Icons.Default.School, contentDescription = null, tint = IndigoPrimary) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = semesterDropdownExpanded) },
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("select_semester_dropdown")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(
-                                        imageVector = Icons.Default.School,
-                                        contentDescription = null,
-                                        tint = IndigoPrimary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column {
-                                        Text(
-                                            text = currentSemInfo?.let { "Mwaka ${it.yearNumber} • ${it.titleSwahili}" } ?: selectedSemesterId,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Text(
-                                            text = currentSemInfo?.description ?: "Kitengo cha Masomo",
-                                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                                Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextSecondaryDark)
-                            }
-                        }
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .testTag("upload_semester_dropdown")
+                        )
 
-                        DropdownMenu(
+                        ExposedDropdownMenu(
                             expanded = semesterDropdownExpanded,
-                            onDismissRequest = { semesterDropdownExpanded = false },
-                            modifier = Modifier.fillMaxWidth(0.85f)
+                            onDismissRequest = { semesterDropdownExpanded = false }
                         ) {
                             semesters.forEach { sem ->
                                 DropdownMenuItem(
                                     text = {
                                         Column {
                                             Text(
-                                                text = "Mwaka ${sem.yearNumber} - ${sem.titleSwahili} (${sem.id})",
-                                                fontWeight = if (sem.id == selectedSemesterId) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (sem.id == selectedSemesterId) IndigoPrimary else TextPrimaryDark
+                                                "${sem.id} • Mwaka ${sem.yearNumber} (${sem.titleSwahili})",
+                                                fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = sem.titleEnglish,
-                                                style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                                                sem.description,
+                                                style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.Default.DateRange,
-                                            contentDescription = null,
-                                            tint = if (sem.id == selectedSemesterId) IndigoPrimary else TextSecondaryDark
-                                        )
                                     },
                                     onClick = {
                                         selectedSemesterId = sem.id
@@ -309,100 +323,49 @@ fun StudyMaterialUploadScreen(
                             }
                         }
                     }
-                }
-            }
 
-            // Target Course / Subject Picker
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "2. Chagua Somo / Kozi (Course / Subject)",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    val currentCourseInfo = courses.find { it.id == selectedCourseId }
-
-                    if (availableCourses.isEmpty()) {
-                        Text(
-                            text = "Hakuna masomo yaliyosajiliwa kwenye muhula huu bado. Ongeza somo kwanza.",
-                            style = MaterialTheme.typography.bodySmall.copy(color = RoseAccent)
+                    val selectedCourse = courses.find { it.id == selectedCourseId }
+                    ExposedDropdownMenuBox(
+                        expanded = courseDropdownExpanded,
+                        onExpandedChange = { if (!isUploading) courseDropdownExpanded = it }
+                    ) {
+                        OutlinedTextField(
+                            value = selectedCourse?.let { "${it.code} - ${it.name}" } ?: "Chagua Somo...",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Somo (Course / Subject)") },
+                            leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null, tint = EmeraldAccent) },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = courseDropdownExpanded) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                .testTag("upload_course_dropdown")
                         )
-                    } else {
-                        Box {
-                            OutlinedCard(
-                                onClick = { courseDropdownExpanded = true },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("select_course_dropdown")
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(12.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(currentCourseInfo?.colorHex ?: 0xFF4338CA))
-                                        )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column {
-                                            Text(
-                                                text = currentCourseInfo?.let { "${it.code}: ${it.name}" } ?: "Chagua Somo",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "Mkufunzi: ${currentCourseInfo?.lecturer ?: "N/A"}",
-                                                style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
-                                            )
-                                        }
-                                    }
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = TextSecondaryDark)
-                                }
-                            }
 
-                            DropdownMenu(
-                                expanded = courseDropdownExpanded,
-                                onDismissRequest = { courseDropdownExpanded = false },
-                                modifier = Modifier.fillMaxWidth(0.85f)
-                            ) {
-                                availableCourses.forEach { crs ->
+                        ExposedDropdownMenu(
+                            expanded = courseDropdownExpanded,
+                            onDismissRequest = { courseDropdownExpanded = false }
+                        ) {
+                            if (availableCourses.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = { Text("Hakuna masomo katika muhula huu") },
+                                    onClick = { courseDropdownExpanded = false }
+                                )
+                            } else {
+                                availableCourses.forEach { course ->
                                     DropdownMenuItem(
                                         text = {
                                             Column {
+                                                Text("${course.code}: ${course.name}", fontWeight = FontWeight.SemiBold)
                                                 Text(
-                                                    text = "${crs.code}: ${crs.name}",
-                                                    fontWeight = if (crs.id == selectedCourseId) FontWeight.Bold else FontWeight.Normal,
-                                                    color = if (crs.id == selectedCourseId) IndigoPrimary else TextPrimaryDark
-                                                )
-                                                Text(
-                                                    text = "Mwalimu: ${crs.lecturer} • ${crs.credits} Credits",
-                                                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                                                    "Mhadhiri: ${course.lecturer}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark)
                                                 )
                                             }
                                         },
-                                        leadingIcon = {
-                                            Icon(
-                                                imageVector = Icons.Default.MenuBook,
-                                                contentDescription = null,
-                                                tint = Color(crs.colorHex)
-                                            )
-                                        },
                                         onClick = {
-                                            selectedCourseId = crs.id
+                                            selectedCourseId = course.id
                                             courseDropdownExpanded = false
                                         }
                                     )
@@ -413,84 +376,254 @@ fun StudyMaterialUploadScreen(
                 }
             }
 
-            // Material Type Selector (Chips)
+            // Card 2: Material Type Selector (Document, Photo, Video, Audio, Notes)
             Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                 shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "3. Aina ya Nyenzo (Material Type)",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val types = listOf(
-                            Triple(MaterialType.DOCUMENT, "PDF / Doc", Icons.Default.PictureAsPdf),
-                            Triple(MaterialType.PHOTO, "Picha", Icons.Default.Image),
-                            Triple(MaterialType.VIDEO, "Video", Icons.Default.PlayCircle),
-                            Triple(MaterialType.NOTES, "Nothi", Icons.Default.Description)
-                        )
-
-                        types.forEach { (type, label, icon) ->
-                            val isSelected = selectedType == type
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    selectedType = type
-                                    // Update placeholder for path if empty
-                                    if (urlOrPath.isBlank()) {
-                                        urlOrPath = when (type) {
-                                            MaterialType.DOCUMENT -> "lecture_notes_${selectedSemesterId.lowercase()}.pdf"
-                                            MaterialType.PHOTO -> "board_diagram_${selectedSemesterId.lowercase()}.jpg"
-                                            MaterialType.VIDEO -> "https://youtube.com/watch?v=tutorial_${selectedSemesterId.lowercase()}"
-                                            MaterialType.NOTES -> "summary_points_topic1.txt"
-                                        }
-                                    }
-                                },
-                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = icon,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = IndigoPrimary,
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color.White
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("type_chip_${type.name.lowercase()}")
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Material Details Form
-            Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                shape = RoundedCornerShape(16.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "4. Maelezo ya Nyenzo (Material Info)",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        text = "2. Chagua Aina ya Nyenzo",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoPrimary
+                        )
                     )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        MaterialTypeChip(
+                            label = "Nyaraka / PDF",
+                            icon = Icons.Default.PictureAsPdf,
+                            accent = IndigoPrimary,
+                            selected = selectedType == MaterialType.DOCUMENT,
+                            onClick = {
+                                selectedType = MaterialType.DOCUMENT
+                                if (sourceMode == UploadSourceMode.TEXT_NOTES) sourceMode = UploadSourceMode.DEVICE_FILE
+                            },
+                            testTag = "type_chip_document"
+                        )
+                        MaterialTypeChip(
+                            label = "Video",
+                            icon = Icons.Default.Videocam,
+                            accent = RoseAccent,
+                            selected = selectedType == MaterialType.VIDEO,
+                            onClick = {
+                                selectedType = MaterialType.VIDEO
+                                if (sourceMode == UploadSourceMode.TEXT_NOTES) sourceMode = UploadSourceMode.DEVICE_FILE
+                            },
+                            testTag = "type_chip_video"
+                        )
+                        MaterialTypeChip(
+                            label = "Sauti / Audio",
+                            icon = Icons.Default.GraphicEq,
+                            accent = Color(0xFF0D9488),
+                            selected = selectedType == MaterialType.AUDIO,
+                            onClick = {
+                                selectedType = MaterialType.AUDIO
+                                if (sourceMode == UploadSourceMode.TEXT_NOTES) sourceMode = UploadSourceMode.DEVICE_FILE
+                            },
+                            testTag = "type_chip_audio"
+                        )
+                        MaterialTypeChip(
+                            label = "Picha",
+                            icon = Icons.Default.Image,
+                            accent = Color(0xFF8B5CF6),
+                            selected = selectedType == MaterialType.PHOTO,
+                            onClick = {
+                                selectedType = MaterialType.PHOTO
+                                if (sourceMode == UploadSourceMode.TEXT_NOTES) sourceMode = UploadSourceMode.DEVICE_FILE
+                            },
+                            testTag = "type_chip_photo"
+                        )
+                        MaterialTypeChip(
+                            label = "Nothi (Notes)",
+                            icon = Icons.Default.EditNote,
+                            accent = EmeraldAccent,
+                            selected = selectedType == MaterialType.NOTES,
+                            onClick = { selectedType = MaterialType.NOTES },
+                            testTag = "type_chip_notes"
+                        )
+                    }
+                }
+            }
+
+            // Card 3: Upload Source & Details
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "3. Chanzo cha Faili & Maelezo",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoPrimary
+                        )
+                    )
+
+                    // Source Mode Selector
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = sourceMode == UploadSourceMode.DEVICE_FILE,
+                            onClick = {
+                                sourceMode = UploadSourceMode.DEVICE_FILE
+                                errorMessage = null
+                            },
+                            label = { Text("Kutoka Simuni", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = sourceMode == UploadSourceMode.INTERNET_URL,
+                            onClick = {
+                                sourceMode = UploadSourceMode.INTERNET_URL
+                                errorMessage = null
+                            },
+                            label = { Text("Kiungo (URL)", fontSize = 12.sp) },
+                            leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (selectedType == MaterialType.NOTES) {
+                            FilterChip(
+                                selected = sourceMode == UploadSourceMode.TEXT_NOTES,
+                                onClick = {
+                                    sourceMode = UploadSourceMode.TEXT_NOTES
+                                    errorMessage = null
+                                },
+                                label = { Text("Andika", fontSize = 12.sp) },
+                                leadingIcon = { Icon(Icons.Default.Notes, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    when (sourceMode) {
+                        UploadSourceMode.DEVICE_FILE -> {
+                            Surface(
+                                color = IndigoContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, IndigoPrimary.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                    .clickable(enabled = !isUploading) { launchPickerForCurrentType() }
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (pickedFileInfo != null) Icons.Default.CheckCircle else Icons.Default.FolderOpen,
+                                        contentDescription = null,
+                                        tint = if (pickedFileInfo != null) EmeraldAccent else IndigoPrimary,
+                                        modifier = Modifier.size(36.dp)
+                                    )
+                                    Text(
+                                        text = pickedFileInfo?.fileName ?: when (selectedType) {
+                                            MaterialType.VIDEO -> "Bonyeza kuchagua Video kutoka simuni (MP4, MKV...)"
+                                            MaterialType.AUDIO -> "Bonyeza kuchagua Sauti kutoka simuni (MP3, M4A, WAV...)"
+                                            MaterialType.PHOTO -> "Bonyeza kuchagua Picha kutoka kwenye Gallery"
+                                            MaterialType.DOCUMENT, MaterialType.NOTES -> "Bonyeza kuchagua PDF, Word (DOCX), PPT au faili lolote"
+                                        },
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            color = TextPrimaryDark
+                                        )
+                                    )
+                                    if (pickedFileInfo != null) {
+                                        Text(
+                                            text = "Aina: ${pickedFileInfo!!.mimeType} • Ukubwa: ${pickedFileInfo!!.sizeMb} MB",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = EmeraldAccent, fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { launchPickerForCurrentType() },
+                                        enabled = !isUploading,
+                                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("pick_device_file_btn")
+                                    ) {
+                                        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (pickedFileInfo == null) "Chagua Faili Kutoka Simuni" else "Badilisha Faili")
+                                    }
+                                    Text(
+                                        text = "Picha, PDF, Nothi, Sauti na Video fupi (hadi 12 MB) zinapakiwa BURE moja kwa moja bila kuhitaji malipo yoyote.",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = TextSecondaryDark,
+                                            fontSize = 10.sp
+                                        ),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                        UploadSourceMode.INTERNET_URL -> {
+                            OutlinedTextField(
+                                value = urlInput,
+                                onValueChange = {
+                                    urlInput = it
+                                    errorMessage = null
+                                },
+                                label = { Text("Kiungo Kamili cha Mtandao (https://...) *") },
+                                placeholder = {
+                                    Text(
+                                        when (selectedType) {
+                                            MaterialType.VIDEO -> "https://.../lecture.mp4 au YouTube/Drive link"
+                                            MaterialType.AUDIO -> "https://.../recording.mp3"
+                                            MaterialType.PHOTO -> "https://.../diagram.jpg"
+                                            MaterialType.DOCUMENT, MaterialType.NOTES -> "https://.../notes.pdf"
+                                        }
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Public, contentDescription = null, tint = IndigoPrimary) },
+                                singleLine = true,
+                                enabled = !isUploading,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upload_url_input")
+                            )
+                        }
+                        UploadSourceMode.TEXT_NOTES -> {
+                            OutlinedTextField(
+                                value = notesBody,
+                                onValueChange = {
+                                    notesBody = it
+                                    errorMessage = null
+                                },
+                                label = { Text("Maudhui Kamili ya Nothi *") },
+                                placeholder = { Text("Andika muhtasari au nothi kamili za somo hapa...") },
+                                minLines = 5,
+                                maxLines = 12,
+                                enabled = !isUploading,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upload_notes_body_input")
+                            )
+                        }
+                    }
 
                     OutlinedTextField(
                         value = title,
@@ -498,356 +631,125 @@ fun StudyMaterialUploadScreen(
                             title = it
                             errorMessage = null
                         },
-                        label = { Text("Kichwa cha Nyenzo (Title) *") },
-                        placeholder = { Text("k.m. Muhtasari wa Topic 3 - Binary Search Trees") },
-                        leadingIcon = { Icon(Icons.Default.Title, contentDescription = null, tint = IndigoPrimary) },
+                        label = { Text("Kichwa cha Nyenzo *") },
+                        placeholder = { Text("Mfano: Anatomia ya Mifugo — Sehemu ya 1") },
+                        leadingIcon = { Icon(Icons.Default.Title, contentDescription = null) },
                         singleLine = true,
-                        isError = errorMessage != null && title.isBlank(),
+                        enabled = !isUploading,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("material_title_input")
+                            .testTag("upload_title_input")
                     )
 
                     OutlinedTextField(
                         value = description,
                         onValueChange = { description = it },
-                        label = { Text("Maelezo Mafupi (Description)") },
-                        placeholder = { Text("k.m. Maelezo ya kina na mifano ya mitihani iliyopita ya semester hii") },
-                        leadingIcon = { Icon(Icons.Default.Subject, contentDescription = null, tint = TextSecondaryDark) },
-                        maxLines = 3,
+                        label = { Text("Maelezo Mafupi (Hiari)") },
+                        placeholder = { Text("Eleza kwa ufupi kile kilichomo ndani ya faili hii...") },
+                        minLines = 2,
+                        maxLines = 4,
+                        enabled = !isUploading,
+                        shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("material_desc_input")
+                            .testTag("upload_desc_input")
                     )
 
-                    // Source Switcher: Direct Device File vs External Link
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = isDirectDeviceUpload,
-                            onClick = { isDirectDeviceUpload = true },
-                            label = { Text("Faili la Simu (Direct File)") },
-                            leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = IndigoPrimary,
-                                selectedLabelColor = Color.White,
-                                selectedLeadingIconColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = !isDirectDeviceUpload,
-                            onClick = { isDirectDeviceUpload = false },
-                            label = { Text("Kiungo (Web URL)") },
-                            leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = IndigoPrimary,
-                                selectedLabelColor = Color.White,
-                                selectedLeadingIconColor = Color.White
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (isDirectDeviceUpload) {
-                        // Direct Device File Picker Pre-selector
+                    // Faculty-Only Access Control Toggle (Admin / Co-Admin only)
+                    if (isAdmin) {
                         Surface(
-                            color = SurfaceVariantLight,
+                            color = AmberContainer.copy(alpha = 0.55f),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Chagua Faili kutoka Kwenye Simu (Storage)",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
-                                    Text(
-                                        text = "${originalFileSizeMb} MB",
-                                        style = MaterialTheme.typography.labelSmall.copy(color = IndigoPrimary, fontWeight = FontWeight.Bold)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    SuggestionChip(
-                                        onClick = {
-                                            selectedType = MaterialType.VIDEO
-                                            title = "Kipindi: Maswali ya Mitihani ya Programming"
-                                            urlOrPath = "lecture_vid_${selectedSemesterId.lowercase()}_full.mp4"
-                                            originalFileSizeMb = 78.4
-                                            compressedSizeMb = 18.2
-                                            isCompressed = false
-                                        },
-                                        label = { Text("Video MP4 (78MB)", fontSize = 11.sp) }
-                                    )
-                                    SuggestionChip(
-                                        onClick = {
-                                            selectedType = MaterialType.DOCUMENT
-                                            title = "Nothi Kamili za Somo (Lecture Slides)"
-                                            urlOrPath = "complete_slides_${selectedSemesterId.lowercase()}.pdf"
-                                            originalFileSizeMb = 14.8
-                                            compressedSizeMb = 4.2
-                                            isCompressed = false
-                                        },
-                                        label = { Text("PDF (15MB)", fontSize = 11.sp) }
-                                    )
-                                    SuggestionChip(
-                                        onClick = {
-                                            selectedType = MaterialType.PHOTO
-                                            title = "Picha ya Ubao wa Darasa"
-                                            urlOrPath = "board_photo_${selectedSemesterId.lowercase()}.jpg"
-                                            originalFileSizeMb = 4.5
-                                            compressedSizeMb = 1.2
-                                            isCompressed = false
-                                        },
-                                        label = { Text("Picha (4MB)", fontSize = 11.sp) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = urlOrPath,
-                        onValueChange = {
-                            urlOrPath = it
-                            errorMessage = null
-                        },
-                        label = { Text(if (isDirectDeviceUpload) "Njia ya Faili kwenye Simu (Path / Filename) *" else "Kiungo cha URL (Web Link) *") },
-                        placeholder = { Text(if (isDirectDeviceUpload) "k.m. /storage/emulated/0/SUZA/notes.pdf" else "https://drive.google.com/...") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = when (selectedType) {
-                                    MaterialType.VIDEO -> Icons.Default.PlayCircle
-                                    MaterialType.PHOTO -> Icons.Default.InsertPhoto
-                                    else -> Icons.Default.AttachFile
-                                },
-                                contentDescription = null,
-                                tint = IndigoPrimary
-                            )
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("material_path_input")
-                    )
-
-                    // VIDEO COMPRESSION ENGINE (Kipengele cha Kubana Video)
-                    if (selectedType == MaterialType.VIDEO || originalFileSizeMb > 30.0) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isCompressed) EmeraldContainer.copy(alpha = 0.5f) else AmberContainer.copy(alpha = 0.6f)
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.Compress,
-                                            contentDescription = null,
-                                            tint = if (isCompressed) EmeraldAccent else AmberGold
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Column {
-                                            Text(
-                                                text = "Kipengele cha Kubana Video (Video Compression)",
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                            )
-                                            Text(
-                                                text = "Punguza ukubwa (MB) huku ukiweka ubora wa juu wa HD ili kuokoa data za wanafunzi",
-                                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                                            )
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Surface(
-                                        color = Color.White.copy(alpha = 0.8f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("Ukubwa Asilia", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark))
-                                            Text("${originalFileSizeMb} MB", fontWeight = FontWeight.Bold, color = TextPrimaryDark)
-                                        }
-                                    }
-
-                                    Surface(
-                                        color = Color.White.copy(alpha = 0.8f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("Baada ya Kubana", style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark))
-                                            Text(
-                                                "${compressedSizeMb} MB",
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isCompressed) EmeraldAccent else IndigoPrimary
-                                            )
-                                        }
-                                    }
-
-                                    Surface(
-                                        color = EmeraldContainer,
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("Data Zilizookolewa", style = MaterialTheme.typography.labelSmall.copy(color = EmeraldAccent))
-                                            Text("-${compressionSavingsPercent}%", fontWeight = FontWeight.Bold, color = EmeraldAccent)
-                                        }
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                if (isCompressing) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        LinearProgressIndicator(
-                                            progress = { compressionProgress },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            color = EmeraldAccent
-                                        )
-                                        Text(
-                                            text = "Inabana video kwa ubora wa 720p H.265 Mobile High Definition... ${(compressionProgress * 100).toInt()}%",
-                                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
-                                        )
-                                    }
-                                } else {
-                                    Button(
-                                        onClick = {
-                                            isCompressing = true
-                                            compressionProgress = 0.2f
-                                            // Trigger instant reactive compression
-                                            isCompressed = true
-                                            isCompressing = false
-                                            Toast.makeText(context, "Video imebanwa kikamilifu! Ukubwa umepunguzwa hadi ${compressedSizeMb}MB (Okoa 76% ya MB)", Toast.LENGTH_LONG).show()
-                                        },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isCompressed) EmeraldAccent else AmberGold
-                                        ),
-                                        shape = RoundedCornerShape(10.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isCompressed) Icons.Default.CheckCircle else Icons.Default.Speed,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isCompressed) "Video Imebanwa Tayari (-${compressionSavingsPercent}%)" else "Bana Video Sasa (Compress for Mobile)",
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Faculty-only Access Control Toggle (Available for Admins & CRs)
-                    if (isAdmin || isCR) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isFacultyOnly) AmberContainer.copy(alpha = 0.5f) else Color.Transparent)
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .border(1.dp, AmberGold.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
                         ) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isFacultyOnly) Icons.Default.Lock else Icons.Default.LockOpen,
-                                    contentDescription = null,
-                                    tint = if (isFacultyOnly) AmberGold else TextSecondaryDark,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                                Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = AmberGold)
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Nyenzo ya Siri ya Wakufunzi Pekee",
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isFacultyOnly) AmberGold else TextPrimaryDark
-                                        )
+                                        text = "Nyenzo ya Siri (Admin & Wakufunzi Pekee)",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                     )
                                     Text(
-                                        text = "Faculty & Admin only (Mitihani ya siri au marking schemes)",
+                                        text = "Wanafunzi wa kawaida hawawezi kuiona wala kuifungua.",
                                         style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
                                     )
                                 }
+                                Switch(
+                                    checked = isFacultyOnly,
+                                    onCheckedChange = { isFacultyOnly = it },
+                                    enabled = !isUploading,
+                                    colors = SwitchDefaults.colors(checkedThumbColor = AmberGold)
+                                )
                             }
-                            Switch(
-                                checked = isFacultyOnly,
-                                onCheckedChange = { isFacultyOnly = it },
-                                modifier = Modifier.testTag("faculty_only_switch"),
-                                colors = SwitchDefaults.colors(checkedThumbColor = AmberGold)
-                            )
                         }
                     }
 
-                    // Uploader author pill
-                    Surface(
-                        color = SurfaceVariantLight,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                    // Live Firebase Storage Upload Progress Bar
+                    AnimatedVisibility(visible = isUploading) {
+                        val pct = ((uploadProgress ?: 0f) * 100).toInt()
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = EmeraldContainer),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.AccountCircle,
-                                contentDescription = null,
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Mpakiaji: ${currentUser?.name ?: "Mwanachama"} (${currentUser?.role ?: UserRole.STUDENT})",
-                                style = MaterialTheme.typography.labelMedium.copy(color = TextSecondaryDark)
-                            )
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Inapakia kwenye Wanyambi Cloud...",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold, color = EmeraldAccent)
+                                    )
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold, color = EmeraldAccent)
+                                    )
+                                }
+                                LinearProgressIndicator(
+                                    progress = { uploadProgress ?: 0f },
+                                    color = EmeraldAccent,
+                                    trackColor = SurfaceLight,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(CircleShape)
+                                )
+                            }
                         }
                     }
 
                     if (errorMessage != null) {
-                        Text(
-                            text = errorMessage ?: "",
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                color = RoseAccent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        )
+                        Surface(
+                            color = RoseContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = errorMessage ?: "",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = RoseAccent, fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -855,68 +757,145 @@ fun StudyMaterialUploadScreen(
             // Submit Button
             Button(
                 onClick = {
-                    if (title.isBlank()) {
-                        errorMessage = "Tafadhali ingiza kichwa cha nyenzo!"
-                        return@Button
-                    }
-                    if (urlOrPath.isBlank()) {
-                        errorMessage = "Tafadhali ingiza kiungo au faili la nyenzo!"
-                        return@Button
-                    }
+                    val trimmedTitle = title.trim()
+                    val trimmedDesc = description.trim().ifBlank { "Nyenzo ya somo kwa darasa la Wanyambi." }
                     if (selectedCourseId.isBlank()) {
-                        errorMessage = "Tafadhali chagua somo!"
+                        errorMessage = "Tafadhali chagua somo husika."
+                        return@Button
+                    }
+                    if (trimmedTitle.isBlank()) {
+                        errorMessage = "Tafadhali andika kichwa cha nyenzo."
                         return@Button
                     }
 
-                    isSubmitting = true
-                    val effectiveSize = if (isCompressed) compressedSizeMb else originalFileSizeMb
-                    val effectiveSavings = if (isCompressed) compressionSavingsPercent else 0
-                    val localCachePath = if (isDirectDeviceUpload) "/storage/emulated/0/SUZA_Materials/$urlOrPath" else null
-
-                    viewModel.insertStudyMaterialToRoom(
-                        context = context,
-                        semesterId = selectedSemesterId,
-                        subjectId = selectedCourseId,
-                        title = title.trim(),
-                        description = if (description.isBlank()) "Nyenzo ya masomo ya ${selectedType.name.lowercase()}" else description.trim(),
-                        type = selectedType,
-                        urlOrPath = urlOrPath.trim(),
-                        isFacultyOnly = isFacultyOnly,
-                        fileSizeMb = effectiveSize,
-                        isCompressed = isCompressed,
-                        compressionSavingsPercent = effectiveSavings,
-                        localCachePath = localCachePath,
-                        onSuccess = {
-                            isSubmitting = false
-                            Toast.makeText(context, "Nyenzo imehifadhiwa kikamilifu kwenye Room DB!", Toast.LENGTH_SHORT).show()
+                    when (sourceMode) {
+                        UploadSourceMode.DEVICE_FILE -> {
+                            val picked = pickedFileInfo
+                            if (picked == null) {
+                                errorMessage = "Tafadhali chagua faili kutoka kwenye simu yako kwanza."
+                                return@Button
+                            }
+                            viewModel.uploadDeviceMaterial(
+                                context = context,
+                                courseId = selectedCourseId,
+                                semesterId = selectedSemesterId,
+                                title = trimmedTitle,
+                                description = trimmedDesc,
+                                type = selectedType,
+                                fileUri = picked.uri,
+                                isFacultyOnly = if (isAdmin) isFacultyOnly else false
+                            ) { success, msg ->
+                                if (success) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    onNavigateBack()
+                                } else {
+                                    errorMessage = msg
+                                }
+                            }
+                        }
+                        UploadSourceMode.INTERNET_URL -> {
+                            val url = urlInput.trim()
+                            if (!url.startsWith("http://", ignoreCase = true) &&
+                                !url.startsWith("https://", ignoreCase = true)
+                            ) {
+                                errorMessage = "Weka kiungo halali kinachoanza na https:// au http://"
+                                return@Button
+                            }
+                            val inferredName = url.substringBefore('?').substringAfterLast('/')
+                            val inferredMime = MediaStorageManager.inferMimeType(inferredName, selectedType)
+                            viewModel.uploadMaterial(
+                                courseId = selectedCourseId,
+                                semesterId = selectedSemesterId,
+                                title = trimmedTitle,
+                                description = trimmedDesc,
+                                type = selectedType,
+                                urlOrPath = url,
+                                isFacultyOnly = if (isAdmin) isFacultyOnly else false,
+                                context = context,
+                                mimeType = inferredMime,
+                                fileName = inferredName
+                            )
                             onNavigateBack()
                         }
-                    )
+                        UploadSourceMode.TEXT_NOTES -> {
+                            val body = notesBody.trim()
+                            if (body.isBlank()) {
+                                errorMessage = "Tafadhali andika maudhui ya nothi."
+                                return@Button
+                            }
+                            val sizeMb = ((body.toByteArray().size.toDouble() / (1024.0 * 1024.0)) * 100.0).toLong() / 100.0
+                            viewModel.uploadMaterial(
+                                courseId = selectedCourseId,
+                                semesterId = selectedSemesterId,
+                                title = trimmedTitle,
+                                description = trimmedDesc,
+                                type = MaterialType.NOTES,
+                                urlOrPath = "",
+                                isFacultyOnly = if (isAdmin) isFacultyOnly else false,
+                                context = context,
+                                contentText = body,
+                                fileSizeMb = sizeMb.coerceAtLeast(0.01),
+                                mimeType = "text/plain",
+                                fileName = "${MediaStorageManager.sanitizeStorageFileName(trimmedTitle)}.txt"
+                            )
+                            onNavigateBack()
+                        }
+                    }
                 },
-                enabled = !isSubmitting,
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                enabled = !isUploading,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(54.dp)
+                    .testTag("submit_upload_button")
             ) {
-                if (isSubmitting) {
+                if (isUploading) {
                     CircularProgressIndicator(
                         color = Color.White,
                         modifier = Modifier.size(20.dp),
                         strokeWidth = 2.dp
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Inahifadhi kwenye SQLite Room...")
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("Inapakia kwenye Wingu...", fontWeight = FontWeight.Bold)
                 } else {
-                    Icon(Icons.Default.Save, contentDescription = null)
+                    Icon(Icons.Default.CloudDone, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Hifadhi kwenye Room Database",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
+                    Text("Pakia na Usawazishe kwa Wote", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 }
             }
+
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
 
+@Composable
+private fun MaterialTypeChip(
+    label: String,
+    icon: ImageVector,
+    accent: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium) },
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) Color.White else accent,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        colors = FilterChipDefaults.filterChipColors(
+            selectedContainerColor = accent,
+            selectedLabelColor = Color.White,
+            selectedLeadingIconColor = Color.White
+        ),
+        modifier = Modifier.testTag(testTag)
+    )
+}

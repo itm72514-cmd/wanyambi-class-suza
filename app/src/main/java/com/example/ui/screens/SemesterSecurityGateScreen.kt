@@ -64,7 +64,7 @@ fun SemesterSecurityGateScreen(
     var showRequestCodeDialog by remember { mutableStateOf(false) }
     var requestSentSuccess by remember { mutableStateOf(false) }
 
-    val isAdmin = currentUser?.role == UserRole.ADMIN
+    val isAdmin = currentUser?.role?.isAdmin == true
     val isCR = currentUser?.role == UserRole.CR
 
     BackHandler {

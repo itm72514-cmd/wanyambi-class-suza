@@ -27,6 +27,7 @@ enum class StudentStatus {
 
 enum class MaterialType {
     VIDEO,
+    AUDIO,
     PHOTO,
     DOCUMENT,
     NOTES
@@ -242,7 +243,10 @@ data class MaterialItem(
     val isSyncPending: Boolean = false,
     val syncStatus: SyncStatus = SyncStatus.SYNCED,
     val isDownloaded: Boolean = false,
-    val downloadProgress: Float? = null
+    val downloadProgress: Float? = null,
+    val mimeType: String = "",
+    val fileName: String = "",
+    val contentText: String = ""
 )
 
 data class ChatMessage(
@@ -255,7 +259,10 @@ data class ChatMessage(
     val isReported: Boolean = false,
     val isDeleted: Boolean = false,
     val attachmentType: MaterialType? = null,
-    val attachmentTitle: String? = null
+    val attachmentTitle: String? = null,
+    val attachmentUrl: String? = null,
+    val attachmentMimeType: String? = null,
+    val timestampEpochMs: Long = System.currentTimeMillis()
 )
 
 data class ClassMeeting(

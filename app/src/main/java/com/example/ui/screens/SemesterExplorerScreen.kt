@@ -278,7 +278,7 @@ fun SemesterExplorerScreen(
                             onAccessRestrictedItem = { restrictedDialogMaterial = it },
                             onDownloadMaterial = { viewModel.downloadMaterial(it) },
                             onRemoveDownloadedMaterial = { viewModel.removeDownloadedMaterial(it) },
-                            onUploadSample = { sampleType -> viewModel.uploadSampleMaterial(course.id, dest.semesterId, sampleType) }
+                            onPrepareMaterialFile = { mat, cb -> viewModel.prepareMaterialFile(mat, cb) }
                         )
                     } else {
                         // Fallback if course not found
@@ -985,15 +985,40 @@ fun AccessControlledCourseContentView(
     onAccessRestrictedItem: (MaterialItem) -> Unit,
     onDownloadMaterial: (String) -> Unit = {},
     onRemoveDownloadedMaterial: (String) -> Unit = {},
-    onUploadSample: (MaterialType) -> Unit = {}
+    onPrepareMaterialFile: (MaterialItem, (Result<java.io.File>) -> Unit) -> Unit = { _, _ -> }
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Public Materials, 1 = Faculty & Admin Restricted
     var selectedFilter by remember { mutableStateOf<MaterialType?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var playingVideoMaterial by remember { mutableStateOf<MaterialItem?>(null) }
     var viewingDocumentMaterial by remember { mutableStateOf<MaterialItem?>(null) }
+    var preparedLocalFile by remember { mutableStateOf<java.io.File?>(null) }
+    var isPreparingFile by remember { mutableStateOf(false) }
 
-    val isAdmin = currentUser?.role == UserRole.ADMIN
+    val isAdmin = currentUser?.role?.isAdmin == true
+    val canUpload = isAdmin || currentUser?.role == UserRole.CR
+
+    val activeTargetMaterial = playingVideoMaterial ?: viewingDocumentMaterial
+    LaunchedEffect(activeTargetMaterial?.id, activeTargetMaterial?.localCachePath, activeTargetMaterial?.isDownloaded) {
+        val target = activeTargetMaterial
+        preparedLocalFile = null
+        if (target != null && (
+                target.isDownloaded ||
+                    target.localCachePath != null ||
+                    target.contentText.isNotBlank() ||
+                    target.urlOrPath.startsWith(com.example.data.repository.MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+                )
+        ) {
+            isPreparingFile = true
+            onPrepareMaterialFile(target) { res ->
+                preparedLocalFile = res.getOrNull()
+                isPreparingFile = false
+            }
+        } else {
+            isPreparingFile = false
+        }
+    }
 
     val publicMaterials = materials.filter { !it.isFacultyOnly }
     val restrictedMaterials = materials.filter { it.isFacultyOnly }
@@ -1001,7 +1026,11 @@ fun AccessControlledCourseContentView(
     val currentList = if (selectedTab == 0) publicMaterials else restrictedMaterials
 
     val filteredMaterials = currentList.filter { item ->
-        val matchesType = selectedFilter == null || item.type == selectedFilter
+        val matchesType = when (selectedFilter) {
+            null -> true
+            MaterialType.NOTES -> item.type == MaterialType.NOTES || item.type == MaterialType.DOCUMENT
+            else -> item.type == selectedFilter
+        }
         val matchesQuery = searchQuery.isBlank() ||
                 item.title.contains(searchQuery, ignoreCase = true) ||
                 item.description.contains(searchQuery, ignoreCase = true)
@@ -1035,13 +1064,15 @@ fun AccessControlledCourseContentView(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onUpload,
-                containerColor = EmeraldAccent,
-                contentColor = Color.White,
-                icon = { Icon(Icons.Default.Upload, contentDescription = null) },
-                text = { Text("Pakia Nyenzo ya Somo", fontWeight = FontWeight.Bold) }
-            )
+            if (canUpload) {
+                ExtendedFloatingActionButton(
+                    onClick = onUpload,
+                    containerColor = EmeraldAccent,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Default.Upload, contentDescription = null) },
+                    text = { Text("Pakia Nyenzo ya Somo", fontWeight = FontWeight.Bold) }
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -1075,17 +1106,22 @@ fun AccessControlledCourseContentView(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isAdmin) "Hali ya Usimamizi: Admin Mkuu" else "Hali ya Ufikiaji: Mwanafunzi Rasmi",
+                                text = when {
+                                    currentUser?.role == UserRole.SUPER_ADMIN -> "Hali ya Usimamizi: Super Admin"
+                                    isAdmin -> "Hali ya Usimamizi: Admin / Co-Admin"
+                                    currentUser?.role == UserRole.CR -> "Hali ya Ufikiaji: Class Representative (CR)"
+                                    else -> "Hali ya Ufikiaji: Mwanafunzi Rasmi"
+                                },
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = if (isAdmin) IndigoPrimary else TextPrimaryDark
                                 )
                             )
                             Text(
-                                text = if (isAdmin)
-                                    "Una ufikiaji kamili wa nyenzo za umma, marking schemes za siri, na kurekebisha au kufuta maudhui."
+                                text = if (canUpload)
+                                    "Unaweza kupakia video, sauti, picha na nyaraka kutoka simuni au mtandaoni kwenye somo hili."
                                 else
-                                    "Unaweza kupakua video, picha na nothi za umma kwa matumizi ya offline. Nyenzo za siri zimelindwa.",
+                                    "Unaweza kupakua video, sauti, picha na nothi za umma kwa matumizi ya offline.",
                                 style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
                             )
                         }
@@ -1093,98 +1129,62 @@ fun AccessControlledCourseContentView(
                 }
             }
 
-            // Prominent Upload & Sample Template Hub for this course
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                    shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("upload_and_samples_card")
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(EmeraldContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.CloudUpload,
-                                        contentDescription = null,
-                                        tint = EmeraldAccent,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Column {
-                                    Text(
-                                        text = "Kituo cha Kupakia Nyenzo ya Somo",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                    Text(
-                                        text = "Pakia video au documents kwenye somo la ${course.code}:",
-                                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark, fontSize = 11.sp)
-                                    )
-                                }
-                            }
-
-                            FilledTonalButton(
-                                onClick = onUpload,
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                modifier = Modifier.testTag("open_full_upload_form_btn")
+            if (canUpload) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upload_and_samples_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.AddCircle, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Fomu Kamili", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(EmeraldContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudUpload,
+                                            contentDescription = null,
+                                            tint = EmeraldAccent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = "Pakia Nyenzo Mpya (${course.code})",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        Text(
+                                            text = "Chagua Video, Sauti, Picha, PDF au Nothi kutoka kwenye simu yako au URL:",
+                                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark, fontSize = 11.sp)
+                                        )
+                                    }
+                                }
+
+                                Button(
+                                    onClick = onUpload,
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("open_full_upload_form_btn")
+                                ) {
+                                    Icon(Icons.Default.AddCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Pakia Sasa", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
-                        }
-
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Text(
-                            text = "Au weka sampuli ya papo hapo kwa kubonyeza chaguo lifuatalo:",
-                            style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark, fontWeight = FontWeight.Medium)
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SuggestionChip(
-                                onClick = { onUploadSample(MaterialType.VIDEO) },
-                                label = { Text("🎬 +Video", fontSize = 11.sp) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).testTag("sample_video_btn")
-                            )
-                            SuggestionChip(
-                                onClick = { onUploadSample(MaterialType.NOTES) },
-                                label = { Text("📄 +PDF", fontSize = 11.sp) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).testTag("sample_pdf_btn")
-                            )
-                            SuggestionChip(
-                                onClick = { onUploadSample(MaterialType.DOCUMENT) },
-                                label = { Text("📝 +Exam", fontSize = 11.sp) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).testTag("sample_exam_btn")
-                            )
-                            SuggestionChip(
-                                onClick = { onUploadSample(MaterialType.PHOTO) },
-                                label = { Text("🖼️ +Ubao", fontSize = 11.sp) },
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.weight(1f).testTag("sample_photo_btn")
-                            )
                         }
                     }
                 }
@@ -1262,9 +1262,17 @@ fun AccessControlledCourseContentView(
                         }
                         item {
                             FilterChip(
+                                selected = selectedFilter == MaterialType.AUDIO,
+                                onClick = { selectedFilter = MaterialType.AUDIO },
+                                label = { Text("Sauti") },
+                                leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                            )
+                        }
+                        item {
+                            FilterChip(
                                 selected = selectedFilter == MaterialType.PHOTO,
                                 onClick = { selectedFilter = MaterialType.PHOTO },
-                                label = { Text("Picha za Ubao") },
+                                label = { Text("Picha") },
                                 leadingIcon = { Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp)) }
                             )
                         }
@@ -1286,9 +1294,9 @@ fun AccessControlledCourseContentView(
                     EmptyStateCard(
                         title = if (selectedTab == 0) "Hakuna nyenzo za umma zilizopatikana" else "Hakuna nyenzo za siri zilizoorodheshwa",
                         message = if (selectedTab == 0)
-                            "Tumia vitufe vya hapo juu kuweka sampuli ya video, nothi au picha ya ubao papo hapo."
+                            if (canUpload) "Bonyeza 'Pakia Sasa' kupakia video, sauti, picha au nyaraka za somo hili." else "Bado hakuna nyenzo zilizopakiwa kwenye somo hili."
                         else
-                            "Sehemu hii inatumika kwa ajili ya marking schemes na majedwali ya alama za wakufunzi."
+                            "Sehemu hii inatumika kwa ajili ya marking schemes na nyaraka za siri za wakufunzi."
                     )
                 }
             } else {
@@ -1321,24 +1329,44 @@ fun AccessControlledCourseContentView(
         }
     }
 
-    // Video Player Dialog
+    // Video & Audio Player Dialog
     playingVideoMaterial?.let { videoMat ->
+        val latestMat = materials.find { it.id == videoMat.id } ?: videoMat
         LessonVideoPlayerDialog(
-            material = videoMat,
+            material = latestMat,
             course = course,
             onDismiss = { playingVideoMaterial = null },
-            onToggleBookmark = { onToggleBookmark(it) }
+            onToggleBookmark = { onToggleBookmark(it) },
+            onDownload = { onDownloadMaterial(it) },
+            userEmail = currentUser?.email.orEmpty(),
+            localReadableFile = preparedLocalFile
         )
     }
 
-    // Interactive Document, Notes & Photo Viewer Dialog
+    // Interactive Document, PDF, Notes & Photo Viewer Dialog
     viewingDocumentMaterial?.let { docMat ->
+        val latestMat = materials.find { it.id == docMat.id } ?: docMat
         MaterialContentViewerDialog(
-            material = docMat,
+            material = latestMat,
             courseCode = course.code,
             onDismiss = { viewingDocumentMaterial = null },
             onDownload = { onDownloadMaterial(it.id) },
-            onToggleBookmark = { onToggleBookmark(it) }
+            onToggleBookmark = { onToggleBookmark(it) },
+            localReadableFile = preparedLocalFile,
+            isPreparingFile = isPreparingFile,
+            onPrepareAndOpenExternal = { mat ->
+                onPrepareMaterialFile(mat) { res ->
+                    val file = res.getOrNull()
+                    if (file != null && file.exists()) {
+                        val mime = mat.mimeType.ifBlank {
+                            com.example.data.repository.MediaStorageManager.inferMimeType(file.name, mat.type)
+                        }
+                        com.example.data.repository.MediaStorageManager.openFileWithExternalApp(context, file, mime)
+                    } else if (mat.urlOrPath.startsWith("http", true)) {
+                        com.example.data.repository.MediaStorageManager.openUrlInBrowser(context, mat.urlOrPath)
+                    }
+                }
+            }
         )
     }
 }

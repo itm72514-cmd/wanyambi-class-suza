@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.ClassroomDatabase
@@ -8,6 +9,7 @@ import com.example.data.local.entity.StudyMaterialEntity
 import com.example.data.model.*
 import com.example.data.repository.ClassroomRepository
 import com.example.data.repository.FirestoreClassroomRepository
+import java.io.File
 import com.example.data.service.FcmNotificationManager
 import com.example.data.sync.NetworkSyncMonitor
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +55,8 @@ class ClassroomViewModel(
     val unreadNotificationsCount = repository.unreadNotificationsCount
     val fcmToken = repository.fcmToken
     val studentProfile = repository.studentProfile
+    val uploadProgress = repository.uploadProgress
+    val isUploading = repository.isUploading
 
     private var boundFirestoreRepository: FirestoreClassroomRepository? = null
 
@@ -320,6 +324,14 @@ class ClassroomViewModel(
         showNotification("Picha yako ya wasifu imesasishwa kikamilifu!", false)
     }
 
+    fun uploadProfilePhotoFromUri(context: Context, uri: Uri, onComplete: (Boolean, String) -> Unit = { _, _ -> }) {
+        viewModelScope.launch {
+            val (success, msg) = repository.uploadProfilePhotoFromUri(context, uri)
+            showNotification(msg, !success)
+            onComplete(success, msg)
+        }
+    }
+
     fun updatePersonalPassword(newPass: String) {
         repository.updatePersonalPassword(newPass)
         showNotification("Nenosiri lako binafsi limesasishwa!", false)
@@ -343,7 +355,11 @@ class ClassroomViewModel(
         type: MaterialType,
         urlOrPath: String,
         isFacultyOnly: Boolean = false,
-        context: Context? = null
+        context: Context? = null,
+        contentText: String = "",
+        fileSizeMb: Double = 2.0,
+        mimeType: String = "",
+        fileName: String = ""
     ) {
         repository.addMaterial(
             courseId = courseId,
@@ -353,11 +369,49 @@ class ClassroomViewModel(
             type = type,
             urlOrPath = urlOrPath,
             isFacultyOnly = isFacultyOnly,
+            fileSizeMb = fileSizeMb,
             scope = viewModelScope,
-            context = context
+            context = context,
+            mimeType = mimeType,
+            fileName = fileName,
+            contentText = contentText
         )
         val offlineMsg = if (isOfflineMode.value) " (Offline Cache - inasubiri mtandao)" else ""
-        showNotification("Umefanikiwa kupakia ${type.name}: $title$offlineMsg [Arifa ya FCM imetumwa]", false)
+        showNotification("Umefanikiwa kupakia ${type.name}: $title$offlineMsg [Imesawazishwa Cloud]", false)
+    }
+
+    fun uploadDeviceMaterial(
+        context: Context,
+        courseId: String,
+        semesterId: String,
+        title: String,
+        description: String,
+        type: MaterialType,
+        fileUri: Uri,
+        isFacultyOnly: Boolean = false,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val (success, message) = repository.uploadDeviceMaterial(
+                context = context,
+                courseId = courseId,
+                semesterId = semesterId,
+                title = title,
+                description = description,
+                type = type,
+                fileUri = fileUri,
+                isFacultyOnly = isFacultyOnly
+            )
+            showNotification(message, !success)
+            onComplete(success, message)
+        }
+    }
+
+    fun prepareMaterialFile(material: MaterialItem, onResult: (Result<File>) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.prepareMaterialFile(material)
+            onResult(res)
+        }
     }
 
     fun deleteMaterial(materialId: String) {
@@ -372,8 +426,10 @@ class ClassroomViewModel(
     fun downloadMaterial(materialId: String) {
         val mat = materials.value.find { it.id == materialId }
         val title = mat?.title ?: "Nyenzo"
-        repository.downloadMaterial(materialId, viewModelScope)
-        showNotification("Upakuaji umeanza: $title (Unaandaliwa kwa matumizi ya offline)", false)
+        showNotification("Upakuaji umeanza: $title...", false)
+        repository.downloadMaterial(materialId, viewModelScope) { success, msg ->
+            showNotification(msg, !success)
+        }
     }
 
     fun removeDownloadedMaterial(materialId: String) {
@@ -383,18 +439,43 @@ class ClassroomViewModel(
 
     fun uploadSampleMaterial(courseId: String, semesterId: String, sampleType: MaterialType, context: Context? = null) {
         repository.uploadSampleMaterial(courseId, semesterId, sampleType, viewModelScope, context)
-        showNotification("Sampuli ya ${sampleType.name} imepakiwa kikamilifu kwenye somo!", false)
+        showNotification("Nyenzo ya mfano ya ${sampleType.name} imepakiwa kikamilifu kwenye somo!", false)
     }
 
     fun sendChatMessage(
         text: String,
         attachmentType: MaterialType? = null,
         attachmentTitle: String? = null,
-        context: Context? = null
+        context: Context? = null,
+        attachmentUrl: String? = null,
+        attachmentMimeType: String? = null
     ) {
         if (text.isNotBlank() || attachmentTitle != null) {
-            repository.sendChatMessage(text, attachmentType, attachmentTitle, context)
+            repository.sendChatMessage(text, attachmentType, attachmentTitle, context, attachmentUrl, attachmentMimeType)
         }
+    }
+
+    fun uploadAndSendChatAttachment(
+        context: Context,
+        fileUri: Uri,
+        caption: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val (success, msg) = repository.uploadAndSendChatAttachment(context, fileUri, caption)
+            showNotification(msg, !success)
+            onComplete(success, msg)
+        }
+    }
+
+    fun deleteChatMessage(messageId: String) {
+        repository.deleteChatMessage(messageId)
+        showNotification("Ujumbe umefutwa.", false)
+    }
+
+    fun reportChatMessage(messageId: String) {
+        repository.reportChatMessage(messageId)
+        showNotification("Ujumbe umeripotiwa kwa uongozi.", false)
     }
 
     fun updateStudentProfile(updated: StudentProfile) {

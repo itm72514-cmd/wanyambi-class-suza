@@ -37,12 +37,39 @@ fun TimetableAndNoticesScreen(
     var selectedDay by remember { mutableStateOf("Jumatatu") }
     val days = listOf("Jumatatu", "Jumanne", "Jumatano", "Alhamisi", "Ijumaa")
 
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val courses by viewModel.courses.collectAsState()
     val isAdmin = currentUser?.role?.isAdmin == true
 
     // Dialog States
     var editingSlot by remember { mutableStateOf<TimetableSlot?>(null) }
     var showAddSlotDialog by remember { mutableStateOf(false) }
     var showPostNoticeDialog by remember { mutableStateOf(false) }
+    var playingVideoMaterial by remember { mutableStateOf<MaterialItem?>(null) }
+    var viewingDocumentMaterial by remember { mutableStateOf<MaterialItem?>(null) }
+    var preparedLocalFile by remember { mutableStateOf<java.io.File?>(null) }
+    var isPreparingFile by remember { mutableStateOf(false) }
+
+    val activeTargetMaterial = playingVideoMaterial ?: viewingDocumentMaterial
+    LaunchedEffect(activeTargetMaterial?.id, activeTargetMaterial?.localCachePath, activeTargetMaterial?.isDownloaded) {
+        val target = activeTargetMaterial
+        preparedLocalFile = null
+        if (target != null && (
+                target.isDownloaded ||
+                    target.localCachePath != null ||
+                    target.contentText.isNotBlank() ||
+                    target.urlOrPath.startsWith(com.example.data.repository.MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+                )
+        ) {
+            isPreparingFile = true
+            viewModel.prepareMaterialFile(target) { res ->
+                preparedLocalFile = res.getOrNull()
+                isPreparingFile = false
+            }
+        } else {
+            isPreparingFile = false
+        }
+    }
 
     Column(
         modifier = modifier
@@ -228,7 +255,11 @@ fun TimetableAndNoticesScreen(
                                 material = item,
                                 canDelete = currentUser?.role?.isAdmin == true,
                                 onDelete = { viewModel.deleteMaterial(item.id) },
-                                onBookmark = { viewModel.toggleBookmark(item.id) }
+                                onBookmark = { viewModel.toggleBookmark(item.id) },
+                                onPlayVideo = { playingVideoMaterial = it },
+                                onOpenDocument = { viewingDocumentMaterial = it },
+                                onDownload = { viewModel.downloadMaterial(it.id) },
+                                onDeleteDownload = { viewModel.removeDownloadedMaterial(it.id) }
                             )
                         }
                     }
@@ -264,6 +295,47 @@ fun TimetableAndNoticesScreen(
                 onPost = { title, content, isUrgent ->
                     viewModel.postAnnouncement(title, content, isUrgent)
                     showPostNoticeDialog = false
+                }
+            )
+        }
+
+        playingVideoMaterial?.let { videoMat ->
+            val latestMat = materials.find { it.id == videoMat.id } ?: videoMat
+            val course = courses.find { it.id == latestMat.courseId }
+            LessonVideoPlayerDialog(
+                material = latestMat,
+                course = course,
+                onDismiss = { playingVideoMaterial = null },
+                onToggleBookmark = { viewModel.toggleBookmark(it) },
+                onDownload = { viewModel.downloadMaterial(it) },
+                userEmail = currentUser?.email.orEmpty(),
+                localReadableFile = preparedLocalFile
+            )
+        }
+
+        viewingDocumentMaterial?.let { docMat ->
+            val latestMat = materials.find { it.id == docMat.id } ?: docMat
+            val course = courses.find { it.id == latestMat.courseId }
+            MaterialContentViewerDialog(
+                material = latestMat,
+                courseCode = course?.code ?: latestMat.courseId,
+                onDismiss = { viewingDocumentMaterial = null },
+                onDownload = { viewModel.downloadMaterial(it.id) },
+                onToggleBookmark = { viewModel.toggleBookmark(it) },
+                localReadableFile = preparedLocalFile,
+                isPreparingFile = isPreparingFile,
+                onPrepareAndOpenExternal = { mat ->
+                    viewModel.prepareMaterialFile(mat) { res ->
+                        val file = res.getOrNull()
+                        if (file != null && file.exists()) {
+                            val mime = mat.mimeType.ifBlank {
+                                com.example.data.repository.MediaStorageManager.inferMimeType(file.name, mat.type)
+                            }
+                            com.example.data.repository.MediaStorageManager.openFileWithExternalApp(context, file, mime)
+                        } else if (mat.urlOrPath.startsWith("http", true)) {
+                            com.example.data.repository.MediaStorageManager.openUrlInBrowser(context, mat.urlOrPath)
+                        }
+                    }
                 }
             )
         }

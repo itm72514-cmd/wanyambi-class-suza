@@ -1,16 +1,11 @@
 package com.example.ui.screens
 
-import android.content.Intent
-import android.media.MediaPlayer
 import android.net.Uri
-import android.os.Build
 import android.view.ViewGroup
-import android.widget.VideoView
-import androidx.compose.animation.*
-import androidx.compose.animation.core.tween
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -23,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,11 +30,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.example.data.model.CourseSubject
 import com.example.data.model.MaterialItem
+import com.example.data.model.MaterialType
+import com.example.data.repository.MediaStorageManager
 import com.example.ui.components.StudentWatermarkOverlay
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
+import java.io.File
 import java.util.Locale
 
 /**
@@ -58,116 +63,117 @@ fun formatVideoDuration(millis: Long): String {
 }
 
 /**
- * Modern, responsive hosted video player component for student lesson study materials.
- * Features:
- * - Direct HTTP/HTTPS and MP4 hosted stream playback using Android native VideoView
- * - On-screen controls (Play/Pause, Rewind 10s, Forward 10s, Scrubber Slider)
- * - Playback speed options (0.75x, 1.0x, 1.25x, 1.5x)
- * - Controls autohide overlay with tap-to-show toggle
- * - External streaming/YouTube intent fallback for web-hosted video links
- * - Rich lesson context, syllabus notes, and bookmarking/offline status
+ * Media3 ExoPlayer dialog supporting real Video & Audio playback
+ * from Firebase Storage URLs, direct HTTPS streams, and offline cached files,
+ * plus safe external browser/YouTube fallback for web links.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(UnstableApi::class)
 @Composable
 fun LessonVideoPlayerDialog(
     material: MaterialItem,
     course: CourseSubject? = null,
     onDismiss: () -> Unit,
-    onToggleBookmark: ((String) -> Unit)? = null
+    onToggleBookmark: ((String) -> Unit)? = null,
+    onDownload: ((String) -> Unit)? = null,
+    userEmail: String = "",
+    localReadableFile: File? = null
 ) {
     val context = LocalContext.current
+    val isAudio = material.type == MaterialType.AUDIO
+    val effectiveWatermarkEmail = userEmail.ifBlank { "Wanyambi Class (SUZA)" }
+
+    val isFirestoreCloudUrl = material.urlOrPath.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+    var resolvedCloudFile by remember(material.id, material.urlOrPath) { mutableStateOf<File?>(null) }
+    var isResolvingCloudFile by remember(material.id, material.urlOrPath, localReadableFile?.absolutePath) {
+        mutableStateOf(localReadableFile == null && isFirestoreCloudUrl)
+    }
+
+    LaunchedEffect(material.id, material.urlOrPath, localReadableFile?.absolutePath) {
+        if (localReadableFile == null && isFirestoreCloudUrl) {
+            isResolvingCloudFile = true
+            val ext = if (isAudio) "mp3" else "mp4"
+            resolvedCloudFile = MediaStorageManager.resolveCloudUriToLocalFile(
+                context = context,
+                cloudUrl = material.urlOrPath,
+                fileNameHint = material.fileName.ifBlank { "${material.id}.$ext" }
+            )
+            isResolvingCloudFile = false
+        } else {
+            isResolvingCloudFile = false
+        }
+    }
+
+    val effectiveLocalFile = localReadableFile ?: resolvedCloudFile
+    val hasLocalFile = effectiveLocalFile != null && effectiveLocalFile.exists() && effectiveLocalFile.length() > 0L
+    val normalizedStreamUrl = MediaStorageManager.normalizeExternalMediaUrl(material.urlOrPath)
+    val hasDirectUrl = hasLocalFile || MediaStorageManager.isDirectPlayableMediaUrl(material.urlOrPath, material.mimeType)
+    val isWebExternalLink = !hasLocalFile && !isResolvingCloudFile && !hasDirectUrl &&
+        (material.urlOrPath.startsWith("http://", true) || material.urlOrPath.startsWith("https://", true))
+
     var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var hasError by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf("") }
+    var isBuffering by remember { mutableStateOf(hasDirectUrl || isResolvingCloudFile) }
+    var playerError by remember { mutableStateOf<String?>(null) }
     var currentPositionMs by remember { mutableLongStateOf(0L) }
     var totalDurationMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
-    var isFullscreen by remember { mutableStateOf(false) }
-    var showControlsOverlay by remember { mutableStateOf(true) }
     var showSpeedDialog by remember { mutableStateOf(false) }
-    var isOfflineSaved by remember { mutableStateOf(material.localCachePath != null) }
-    var userStudyNote by remember { mutableStateOf("") }
     var isBookmarked by remember { mutableStateOf(material.isBookmarked) }
 
-    var videoViewInstance by remember { mutableStateOf<VideoView?>(null) }
-    var mediaPlayerInstance by remember { mutableStateOf<MediaPlayer?>(null) }
-
-    // Auto-hide controls overlay after 3.5 seconds when video is actively playing
-    LaunchedEffect(showControlsOverlay, isPlaying) {
-        if (showControlsOverlay && isPlaying) {
-            delay(3500)
-            showControlsOverlay = false
+    val exoPlayer = remember(material.id, effectiveLocalFile?.absolutePath, normalizedStreamUrl, hasDirectUrl) {
+        if (!hasDirectUrl) {
+            null
+        } else {
+            ExoPlayer.Builder(context).build().apply {
+                val uri = if (hasLocalFile) {
+                    Uri.fromFile(effectiveLocalFile)
+                } else {
+                    Uri.parse(normalizedStreamUrl)
+                }
+                setMediaItem(MediaItem.fromUri(uri))
+                prepare()
+                playWhenReady = true
+            }
         }
     }
 
-    // Coroutine loop to track playback position and duration
-    LaunchedEffect(isPlaying, videoViewInstance) {
-        while (isPlaying && videoViewInstance != null) {
-            try {
-                videoViewInstance?.let { vv ->
-                    if (vv.isPlaying) {
-                        currentPositionMs = vv.currentPosition.toLong()
-                        val dur = vv.duration.toLong()
-                        if (dur > 0 && dur != totalDurationMs) {
-                            totalDurationMs = dur
-                        }
+    DisposableEffect(exoPlayer) {
+        if (exoPlayer == null) {
+            onDispose { }
+        } else {
+            val listener = object : Player.Listener {
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        val dur = exoPlayer.duration
+                        if (dur > 0) totalDurationMs = dur
+                        playerError = null
                     }
                 }
-            } catch (e: Exception) {
-                // Ignore transient position lookup exceptions
-            }
-            delay(300)
-        }
-    }
 
-    fun applyPlaybackSpeed(speed: Float) {
-        playbackSpeed = speed
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            try {
-                mediaPlayerInstance?.let { mp ->
-                    mp.playbackParams = mp.playbackParams.setSpeed(speed)
+                override fun onPlayerError(error: PlaybackException) {
+                    isBuffering = false
+                    isPlaying = false
+                    playerError = "Imeshindikana kucheza moja kwa moja: ${error.localizedMessage ?: "Kiungo hakikubaliwa au hakuna intaneti"}"
                 }
-            } catch (e: Exception) {
-                // Ignore if device does not support variable playback rates
+            }
+            exoPlayer.addListener(listener)
+            onDispose {
+                exoPlayer.removeListener(listener)
+                exoPlayer.release()
             }
         }
     }
 
-    fun seekRelative(deltaMs: Long) {
-        videoViewInstance?.let { vv ->
-            try {
-                val newPos = (vv.currentPosition + deltaMs).coerceIn(0L, totalDurationMs.coerceAtLeast(1L))
-                vv.seekTo(newPos.toInt())
-                currentPositionMs = newPos
-            } catch (e: Exception) {
-                // ignore seek errors
-            }
-        }
-    }
-
-    fun openExternalLink() {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(material.urlOrPath))
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            // Fallback
-        }
-    }
-
-    fun shareLessonLink() {
-        try {
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "Somo la Video: ${material.title}")
-                putExtra(
-                    Intent.EXTRA_TEXT,
-                    "Tazama somo hili: ${material.title} (${course?.code ?: "AHP"})\nKiungo: ${material.urlOrPath}\nImetolewa kupitia mfumo wa Wanyambi Class (SUZA Animal Health & Production)."
-                )
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Shiriki Somo la Video"))
-        } catch (e: Exception) {
-            // ignore
+    LaunchedEffect(exoPlayer, isPlaying) {
+        while (exoPlayer != null) {
+            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val dur = exoPlayer.duration
+            if (dur > 0) totalDurationMs = dur
+            delay(350)
         }
     }
 
@@ -182,629 +188,395 @@ fun LessonVideoPlayerDialog(
         Surface(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black),
-            color = if (isFullscreen) Color.Black else MaterialTheme.colorScheme.background
+                .background(BackgroundDark),
+            color = SurfaceLight
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (!isFullscreen) Modifier.verticalScroll(rememberScrollState())
-                        else Modifier
-                    )
-            ) {
-                // Top App Bar in Normal Mode
-                if (!isFullscreen) {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text(
-                                    text = material.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = course?.let { "${it.code} • ${it.name}" } ?: "Somo la Darasa • SUZA",
-                                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
-                                    maxLines = 1
-                                )
-                            }
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = onDismiss, modifier = Modifier.testTag("video_player_close_button")) {
-                                Icon(Icons.Default.Close, contentDescription = "Funga Video")
-                            }
-                        },
-                        actions = {
-                            IconButton(onClick = {
-                                isBookmarked = !isBookmarked
-                                onToggleBookmark?.invoke(material.id)
-                            }) {
-                                Icon(
-                                    imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                    contentDescription = "Alamisha",
-                                    tint = if (isBookmarked) AmberGold else TextSecondaryDark
-                                )
-                            }
-                            IconButton(onClick = { shareLessonLink() }) {
-                                Icon(Icons.Default.Share, contentDescription = "Shiriki Kiungo", tint = TextSecondaryDark)
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top Player Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF0F172A))
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("player_close_btn")
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Funga", tint = Color.White)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = material.title,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    )
+                        Text(
+                            text = "${course?.code ?: material.courseId} • ${if (isAudio) "SAUTI / AUDIO" else "VIDEO"} • ${material.fileSizeMb} MB",
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF94A3B8)),
+                            maxLines = 1
+                        )
+                    }
+                    if (exoPlayer != null) {
+                        TextButton(onClick = { showSpeedDialog = true }) {
+                            Text("${playbackSpeed}x", color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
 
-                // =========================================================================
-                // VIDEO SCREEN SURFACE & OVERLAY CONTROLS
-                // =========================================================================
+                // Player Stage (Video Surface / Audio Player / External Link Card)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (isFullscreen) Modifier.fillMaxSize()
-                            else Modifier
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp))
-                        )
-                        .background(Color.Black)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            showControlsOverlay = !showControlsOverlay
-                        }
-                        .testTag("video_player_surface")
+                        .height(if (isAudio) 230.dp else 260.dp)
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
                 ) {
-                    // Native Android VideoView
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-
-                                try {
-                                    val uri = Uri.parse(material.urlOrPath)
-                                    setVideoURI(uri)
-                                } catch (e: Exception) {
-                                    hasError = true
-                                    errorMessage = "Kiungo cha video hakijatambuliwa: ${e.localizedMessage}"
-                                }
-
-                                setOnPreparedListener { mp ->
-                                    videoViewInstance = this
-                                    mediaPlayerInstance = mp
-                                    isBuffering = false
-                                    hasError = false
-                                    totalDurationMs = mp.duration.toLong().coerceAtLeast(0L)
-                                    // Start playback automatically
-                                    start()
-                                    isPlaying = true
-                                    applyPlaybackSpeed(playbackSpeed)
-                                }
-
-                                setOnCompletionListener {
-                                    isPlaying = false
-                                    currentPositionMs = totalDurationMs
-                                }
-
-                                setOnErrorListener { _, what, extra ->
-                                    isBuffering = false
-                                    hasError = true
-                                    errorMessage = if (material.urlOrPath.contains("youtube.com") || material.urlOrPath.contains("youtu.be")) {
-                                        "Video hii inatoka YouTube. Bonyeza kitufe hapa chini ili kufungua kwenye YouTube moja kwa moja."
-                                    } else {
-                                        "Hitilafu ya kupakua mtiririko wa video (Kodi: $what). Hakikisha umeunganishwa na intaneti."
-                                    }
-                                    true
-                                }
-                            }
-                        },
-                        update = { view ->
-                            videoViewInstance = view
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-
-                    // Buffering Indicator
-                    if (isBuffering && !hasError) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                color = RoseAccent,
-                                modifier = Modifier.size(48.dp)
-                            )
-                        }
-                    }
-
-                    // Error fallback banner
-                    if (hasError) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.85f))
-                                .padding(16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
+                    when {
+                        isWebExternalLink -> {
                             Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF1E293B))
+                                    .padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.CloudOff,
+                                    imageVector = Icons.Default.OpenInNew,
                                     contentDescription = null,
-                                    tint = RoseAccent,
+                                    tint = AmberGold,
                                     modifier = Modifier.size(44.dp)
                                 )
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Text(
-                                    text = "Uchezaji wa Moja kwa Moja",
-                                    fontWeight = FontWeight.Bold,
+                                    text = "Nyenzo Hii Ipo Kwenye Kiungo cha Nje",
                                     color = Color.White,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = errorMessage.ifEmpty { "Mtiririko wa video haupatikani moja kwa moja au unahitaji kivinjari." },
-                                    color = Color.LightGray,
-                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center
                                 )
-                                Spacer(modifier = Modifier.height(16.dp))
+                                Text(
+                                    text = material.urlOrPath,
+                                    color = Color(0xFFCBD5E1),
+                                    fontSize = 11.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(top = 4.dp, bottom = 14.dp)
+                                )
                                 Button(
-                                    onClick = { openExternalLink() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = RoseAccent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.testTag("video_player_external_fallback_btn")
+                                    onClick = { MediaStorageManager.openUrlInBrowser(context, material.urlOrPath) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent)
                                 ) {
-                                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null)
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Fungua kwenye Kivinjari / App", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text("Fungua Kwenye Kivinjari / YouTube", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
-                    }
 
-                    // Anti-Leak Student Email Watermark Overlay
-                    StudentWatermarkOverlay(studentEmail = "mwanafunzi@wanyambiclass.ac.tz")
+                        playerError != null -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF1E293B))
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(40.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = playerError ?: "Hitilafu ya uchezaji",
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (material.urlOrPath.startsWith("http", ignoreCase = true)) {
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    OutlinedButton(
+                                        onClick = { MediaStorageManager.openUrlInBrowser(context, material.urlOrPath) },
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                                    ) {
+                                        Text("Fungua Kiungo Kwenye App Nyingine")
+                                    }
+                                }
+                            }
+                        }
 
-                    // Controls Overlay
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = showControlsOverlay && !hasError,
-                        enter = fadeIn(animationSpec = tween(150)),
-                        exit = fadeOut(animationSpec = tween(250)),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.45f))
-                        ) {
-                            // Top overlay row in fullscreen
-                            if (isFullscreen) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        .align(Alignment.TopCenter),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { isFullscreen = false }) {
-                                            Icon(Icons.Default.FullscreenExit, contentDescription = "Toka Fullscreen", tint = Color.White)
-                                        }
-                                        Spacer(modifier = Modifier.width(8.dp))
+                        exoPlayer != null && isAudio -> {
+                            // Dedicated interactive Audio Player Stage
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Brush.linearGradient(listOf(Color(0xFF0F172A), Color(0xFF0D9488))))
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(56.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White.copy(alpha = 0.16f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.GraphicEq,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.size(32.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = material.title,
+                                            text = if (hasLocalFile) "Inacheza Kutoka Hifadhi ya Simu (Offline)" else "Inacheza Sauti ya Wanyambi Cloud",
+                                            color = Color(0xFF99F6E4),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = material.fileName.ifBlank { material.title },
                                             color = Color.White,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                }
 
-                                    IconButton(onClick = onDismiss) {
-                                        Icon(Icons.Default.Close, contentDescription = "Funga", tint = Color.White)
+                                // Slider
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Slider(
+                                        value = if (totalDurationMs > 0) (currentPositionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                                        onValueChange = { fraction ->
+                                            if (totalDurationMs > 0) {
+                                                exoPlayer.seekTo((fraction * totalDurationMs).toLong())
+                                            }
+                                        },
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = Color.White,
+                                            activeTrackColor = Color.White,
+                                            inactiveTrackColor = Color.White.copy(alpha = 0.3f)
+                                        )
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(formatVideoDuration(currentPositionMs), color = Color.White, fontSize = 11.sp)
+                                        Text(formatVideoDuration(totalDurationMs), color = Color.White.copy(alpha = 0.75f), fontSize = 11.sp)
                                     }
                                 }
-                            }
 
-                            // Center Playback Buttons: Rewind -10s, Play/Pause, Forward +10s
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.Center),
-                                horizontalArrangement = Arrangement.spacedBy(28.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                // Rewind 10s
-                                IconButton(
-                                    onClick = { seekRelative(-10_000L) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.6f))
-                                        .testTag("video_player_rewind_10s")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Replay10,
-                                        contentDescription = "Rudisha Nyuma Sekunde 10",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-
-                                // Play / Pause Button
-                                IconButton(
-                                    onClick = {
-                                        videoViewInstance?.let { vv ->
-                                            if (vv.isPlaying) {
-                                                vv.pause()
-                                                isPlaying = false
-                                            } else {
-                                                vv.start()
-                                                isPlaying = true
-                                            }
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .size(64.dp)
-                                        .clip(CircleShape)
-                                        .background(RoseAccent)
-                                        .testTag("video_player_play_pause_button")
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                        contentDescription = if (isPlaying) "Simamisha" else "Cheza",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(36.dp)
-                                    )
-                                }
-
-                                // Forward 10s
-                                IconButton(
-                                    onClick = { seekRelative(10_000L) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.Black.copy(alpha = 0.6f))
-                                        .testTag("video_player_forward_10s")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Forward10,
-                                        contentDescription = "Sogeza Mbele Sekunde 10",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
-
-                            // Bottom Controls: Scrubber Slider, Timestamps, Speed, Fullscreen
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .align(Alignment.BottomCenter)
-                                    .background(Color.Black.copy(alpha = 0.65f))
-                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                            ) {
-                                // Scrubber Slider
-                                Slider(
-                                    value = currentPositionMs.toFloat().coerceIn(0f, totalDurationMs.coerceAtLeast(1L).toFloat()),
-                                    onValueChange = { newPos ->
-                                        currentPositionMs = newPos.toLong()
-                                    },
-                                    onValueChangeFinished = {
-                                        videoViewInstance?.seekTo(currentPositionMs.toInt())
-                                    },
-                                    valueRange = 0f..totalDurationMs.coerceAtLeast(1L).toFloat(),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = RoseAccent,
-                                        activeTrackColor = RoseAccent,
-                                        inactiveTrackColor = Color.Gray.copy(alpha = 0.5f)
-                                    ),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(24.dp)
-                                        .testTag("video_player_seek_slider")
-                                )
-
+                                // Audio Transport Controls
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    // Elapsed / Total Duration Text
-                                    Text(
-                                        text = "${formatVideoDuration(currentPositionMs)} / ${formatVideoDuration(totalDurationMs)}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.testTag("video_player_duration_text")
-                                    )
-
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        // Speed Selector Button
-                                        Surface(
-                                            color = Color.White.copy(alpha = 0.2f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .clickable { showSpeedDialog = true }
-                                                .testTag("video_player_speed_btn")
-                                        ) {
-                                            Text(
-                                                text = "${playbackSpeed}x",
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(6.dp))
-
-                                        // External browser fallback button
-                                        IconButton(
-                                            onClick = { openExternalLink() },
-                                            modifier = Modifier.size(32.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.OpenInNew,
-                                                contentDescription = "Fungua Nje",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-
-                                        Spacer(modifier = Modifier.width(4.dp))
-
-                                        // Fullscreen Toggle
-                                        IconButton(
-                                            onClick = { isFullscreen = !isFullscreen },
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .testTag("video_player_fullscreen_toggle")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                                                contentDescription = if (isFullscreen) "Punguza Skrini" else "Skrini Nzima",
-                                                tint = Color.White,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                        }
+                                    IconButton(onClick = { exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)) }) {
+                                        Icon(Icons.Default.Replay10, contentDescription = "Rudi sekunde 10", tint = Color.White, modifier = Modifier.size(30.dp))
+                                    }
+                                    FilledIconButton(
+                                        onClick = { if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play() },
+                                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.White),
+                                        modifier = Modifier.size(54.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = if (isPlaying) "Simamisha" else "Cheza",
+                                            tint = Color(0xFF0F172A),
+                                            modifier = Modifier.size(30.dp)
+                                        )
+                                    }
+                                    IconButton(onClick = { exoPlayer.seekTo(exoPlayer.currentPosition + 10_000L) }) {
+                                        Icon(Icons.Default.Forward10, contentDescription = "Sogeza sekunde 10", tint = Color.White, modifier = Modifier.size(30.dp))
                                     }
                                 }
+                            }
+                        }
+
+                        exoPlayer != null -> {
+                            // Media3 Video PlayerView
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        player = exoPlayer
+                                        useController = true
+                                        layoutParams = FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            StudentWatermarkOverlay(studentEmail = effectiveWatermarkEmail)
+                            if (isBuffering) {
+                                CircularProgressIndicator(color = Color.White)
+                            }
+                        }
+
+                        else -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color(0xFF1E293B))
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Default.CloudOff, contentDescription = null, tint = AmberGold, modifier = Modifier.size(40.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "Nyenzo hii haina kiungo halali cha video au sauti (${material.urlOrPath}).",
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center,
+                                    fontSize = 13.sp
+                                )
                             }
                         }
                     }
                 }
 
-                // =========================================================================
-                // LESSON METADATA & STUDY ASSISTANT (Visible in portrait/non-fullscreen mode)
-                // =========================================================================
-                if (!isFullscreen) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                // Details & Actions below player
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = material.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = material.description,
+                        style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondaryDark)
+                    )
+
+                    // Action Buttons Row (Download Offline + Bookmark + Open External)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Lesson Title and Course Code Card
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Surface(
-                                        color = RoseAccent.copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "🎬 SOMO LA VIDEO (HOSTED LESSON)",
-                                            color = RoseAccent,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 10.sp,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-
-                                    Surface(
-                                        color = EmeraldAccent.copy(alpha = 0.15f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text(
-                                            text = "${material.fileSizeMb} MB",
-                                            color = EmeraldAccent,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 11.sp,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Text(
-                                    text = material.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Text(
-                                    text = material.description,
-                                    style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondaryDark)
-                                )
-
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "Mkufunzi: ${material.authorName}",
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                        Text(
-                                            text = "Imepakiwa: ${material.uploadedAt} • Wanafunzi: ${material.viewsCount} waliotazama",
-                                            fontSize = 11.sp,
-                                            color = TextMutedDark
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Study Action Bar: Offline Cache, Bookmark, Open Link
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { isOfflineSaved = !isOfflineSaved },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = if (isOfflineSaved) Icons.Default.CheckCircle else Icons.Default.CloudDownload,
-                                    contentDescription = null,
-                                    tint = if (isOfflineSaved) EmeraldAccent else IndigoPrimary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (isOfflineSaved) "Imehifadhiwa (Offline)" else "Hifadhi ya Nje ya Mtandao",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isOfflineSaved) EmeraldAccent else IndigoPrimary
-                                )
-                            }
-
+                        if (onDownload != null && !material.isDownloaded) {
                             Button(
-                                onClick = { openExternalLink() },
-                                shape = RoundedCornerShape(12.dp),
+                                onClick = { onDownload(material.id) },
                                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Kiungo Halisi", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("Pakua Offline", fontWeight = FontWeight.Bold)
+                            }
+                        } else if (material.isDownloaded) {
+                            Surface(
+                                color = EmeraldContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Default.OfflinePin, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Imehifadhiwa Offline", color = EmeraldAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
                             }
                         }
 
-                        // Quick Notes Section for Student while watching video
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                        if (onToggleBookmark != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    isBookmarked = !isBookmarked
+                                    onToggleBookmark(material.id)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                    contentDescription = null,
+                                    tint = if (isBookmarked) IndigoPrimary else TextSecondaryDark,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isBookmarked) "Imehifadhiwa" else "Hifadhi (Bookmark)")
+                            }
+                        }
+                    }
+
+                    if (localReadableFile != null && localReadableFile.exists()) {
+                        OutlinedButton(
+                            onClick = { MediaStorageManager.openFileWithExternalApp(context, localReadableFile, material.mimeType) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.EditNote, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Nukuu za Somo (Student Study Notes)",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedTextField(
-                                    value = userStudyNote,
-                                    onValueChange = { userStudyNote = it },
-                                    placeholder = { Text("Andika hoja muhimu unazoendelea kujifunza kutoka kwenye somo hili...", fontSize = 12.sp) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    minLines = 3,
-                                    shape = RoundedCornerShape(10.dp)
-                                )
-                                if (userStudyNote.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
-                                    ) {
-                                        Text(
-                                            text = "Nukuu zitahifadhiwa kwenye kumbukumbu ya simu",
-                                            fontSize = 10.sp,
-                                            color = EmeraldAccent
-                                        )
-                                    }
-                                }
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Cheza / Fungua na App Nyingine ya Simu")
+                        }
+                    }
+
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceVariantLight),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text("Taarifa za Faili", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("Aliyepakia: ${material.authorName}", fontSize = 12.sp, color = TextSecondaryDark)
+                            Text("Ukubwa: ${material.fileSizeMb} MB • Tarehe: ${material.uploadedAt}", fontSize = 12.sp, color = TextSecondaryDark)
+                            if (material.fileName.isNotBlank()) {
+                                Text("Faili: ${material.fileName}", fontSize = 12.sp, color = IndigoPrimary)
                             }
                         }
-
-                        Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
             }
         }
     }
 
-    // Playback Speed Selection Dialog
-    if (showSpeedDialog) {
+    if (showSpeedDialog && exoPlayer != null) {
         AlertDialog(
             onDismissRequest = { showSpeedDialog = false },
-            title = { Text("Kasi ya Uchezaji (Playback Speed)", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text("Kasi ya Uchezaji") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
-                        val isSelected = playbackSpeed == speed
-                        Surface(
-                            color = if (isSelected) IndigoContainer else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp),
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { spd ->
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable {
-                                    applyPlaybackSpeed(speed)
+                                    playbackSpeed = spd
+                                    exoPlayer.setPlaybackSpeed(spd)
                                     showSpeedDialog = false
                                 }
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (speed == 1.0f) "1.0x (Kasi ya Kawaida)" else "${speed}x",
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) IndigoPrimary else TextPrimaryDark
-                                )
-                                if (isSelected) {
-                                    Icon(Icons.Default.Check, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
-                                }
-                            }
+                            Text(if (spd == 1.0f) "1.0x (Kawaida)" else "${spd}x", fontWeight = if (playbackSpeed == spd) FontWeight.Bold else FontWeight.Normal)
+                            if (playbackSpeed == spd) Icon(Icons.Default.Check, contentDescription = null, tint = IndigoPrimary)
                         }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showSpeedDialog = false }) {
-                    Text("Sawa")
-                }
+                TextButton(onClick = { showSpeedDialog = false }) { Text("Funga") }
             }
         )
     }
