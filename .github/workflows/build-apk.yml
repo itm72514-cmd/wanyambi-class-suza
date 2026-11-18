@@ -55,23 +55,74 @@ jobs:
       - name: Prepare google-services.json
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
         run: |
-          if [ ! -f app/google-services.json ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            else
-              echo "::error::Missing app/google-services.json! Add repository secret GOOGLE_SERVICES_JSON or upload app/google-services.json to your private repo."
-              exit 1
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Loaded app/google-services.json from repository secret."
+            if ! grep -q "gen-lang-client-0249035275" app/google-services.json; then
+              TARGET_DB="${FIRESTORE_DATABASE_ID:-(default)}"
+              printf '%s\n' \
+                '<?xml version="1.0" encoding="utf-8" standalone="no"?>' \
+                '<resources>' \
+                "    <string name=\"firestore_database_id\" translatable=\"false\">${TARGET_DB}</string>" \
+                '</resources>' > app/src/main/res/values/firebase_applet_config.xml
+              echo "Switched firestore_database_id to ${TARGET_DB} for custom Firebase project."
             fi
+          elif [ ! -f app/google-services.json ]; then
+            echo "::error::Missing app/google-services.json! Add repository secret GOOGLE_SERVICES_JSON or upload app/google-services.json to your private repo."
+            exit 1
           fi
           ls -lh app/google-services.json
+
+      - name: Apply optional custom Application ID
+        env:
+          CUSTOM_APPLICATION_ID: ${{ secrets.CUSTOM_APPLICATION_ID }}
+        run: |
+          if [ -n "$CUSTOM_APPLICATION_ID" ]; then
+            sed -i "s/applicationId = \"[^\"]*\"/applicationId = \"${CUSTOM_APPLICATION_ID}\"/" app/build.gradle.kts
+            echo "Applied custom applicationId: $CUSTOM_APPLICATION_ID"
+          fi
+
+      - name: Check optional release signing secrets
+        id: release_check
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: WanyambiClass-Debug-APK
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      - name: Build Signed Release APK & AAB
+        if: steps.release_check.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon --stacktrace --max-workers=2 -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+
+      - name: Upload Signed Release Artifacts
+        if: steps.release_check.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: WanyambiClass-Release-Signed
+          path: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: warn
+
