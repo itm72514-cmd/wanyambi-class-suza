@@ -472,7 +472,7 @@ fun StudentAccountProfileDialog(
                                         label = "Masomo Muhula Huu",
                                         value = "${studentProfile.enrolledCoursesCount} Masomo",
                                         icon = Icons.Default.MenuBook,
-                                        tint = Color(0xFF8B5CF6),
+                                        tint = IndigoAccent,
                                         modifier = Modifier.weight(1f)
                                     )
                                 }
@@ -703,68 +703,6 @@ fun StudentAccountProfileDialog(
                         }
                     }
 
-                    // Test FCM Dispatch Buttons
-                    item {
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Text(
-                                    text = "Jaribu Arifa za FCM (Test Push Notifications)",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Bofya kitufe chochote hapa chini ili kupokea arifa ya majaribio ya FCM mara moja kwenye simu yako:",
-                                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                                )
-
-                                Spacer(modifier = Modifier.height(12.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Button(
-                                        onClick = { viewModel.sendTestPushNotification(context, NotificationCategory.NEW_MATERIAL) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
-                                        modifier = Modifier.weight(1f).testTag("test_notif_material_btn")
-                                    ) {
-                                        Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Nyenzo Mpya", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    Button(
-                                        onClick = { viewModel.sendTestPushNotification(context, NotificationCategory.UPCOMING_MEETING) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                        modifier = Modifier.weight(1f).testTag("test_notif_meeting_btn")
-                                    ) {
-                                        Icon(Icons.Default.VideoCall, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Mkutano", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Button(
-                                    onClick = { viewModel.sendTestPushNotification(context, NotificationCategory.GROUP_CHAT) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6)),
-                                    modifier = Modifier.fillMaxWidth().testTag("test_notif_chat_btn")
-                                ) {
-                                    Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Jaribu Arifa ya Majadiliano (Group Chat)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // =========================================================================
@@ -909,7 +847,7 @@ fun StudentAccountProfileDialog(
                 }
 
                 item {
-                    Spacer(modifier = Modifier.height(24.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
         }
@@ -1073,6 +1011,7 @@ fun StudentAccountProfileDialog(
             onDismiss = { playingVideoMaterial = null },
             onToggleBookmark = { viewModel.toggleBookmark(it) },
             onDownload = { viewModel.downloadMaterial(it) },
+            onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
             userEmail = currentUser?.email.orEmpty(),
             localReadableFile = preparedLocalFile
         )
@@ -1087,6 +1026,7 @@ fun StudentAccountProfileDialog(
             onDismiss = { viewingDocumentMaterial = null },
             onDownload = { viewModel.downloadMaterial(it.id) },
             onToggleBookmark = { viewModel.toggleBookmark(it) },
+            onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
             localReadableFile = preparedLocalFile,
             isPreparingFile = isPreparingFile,
             onPrepareAndOpenExternal = { mat ->
@@ -1129,14 +1069,14 @@ fun ProfileAvatarSelectionDialog(
     }
 
     val presetAvatars = listOf(
-        Triple("avatar_amina", "Amina Ally", 0xFF4338CA),
-        Triple("avatar_peter", "Peter Joseph", 0xFF0D9488),
+        Triple("avatar_amina", "Amina Ally", 0xFF0F5C58),
+        Triple("avatar_peter", "Peter Joseph", 0xFF157A74),
         Triple("avatar_kelvin", "Kelvin Moses", 0xFF2563EB),
-        Triple("avatar_grace", "Grace John", 0xFFE11D48),
-        Triple("avatar_rashid", "Rashid Khamis", 0xFFD97706),
-        Triple("avatar_superadmin", "Super Admin", 0xFFB45309),
-        Triple("avatar_coadmin", "Mwalimu Admin", 0xFF6366F1),
-        Triple("avatar_fatma", "Fatma Said", 0xFF059669)
+        Triple("avatar_grace", "Grace John", 0xFFC81E4A),
+        Triple("avatar_rashid", "Rashid Khamis", 0xFFB45309),
+        Triple("avatar_superadmin", "Super Admin", 0xFFD97706),
+        Triple("avatar_coadmin", "Mwalimu Admin", 0xFF1E40AF),
+        Triple("avatar_fatma", "Fatma Said", 0xFF1B7F5C)
     )
 
     AlertDialog(

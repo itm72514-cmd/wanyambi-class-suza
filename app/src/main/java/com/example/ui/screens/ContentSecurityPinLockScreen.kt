@@ -50,8 +50,6 @@ fun ContentSecurityPinLockScreen(
     modifier: Modifier = Modifier
 ) {
     val currentUser by viewModel.currentUser.collectAsState()
-    val adminPin by viewModel.adminPin.collectAsState()
-    val classAccessCode by viewModel.classAccessCode.collectAsState()
     val coroutineScope = rememberCoroutineScope()
 
     var enteredPin by remember { mutableStateOf("") }
@@ -359,10 +357,8 @@ fun ContentSecurityPinLockScreen(
                             }
                         },
                         onBiometricOrClearClick = {
-                            // Biometric verification simulation
-                            coroutineScope.launch {
-                                submitPin(adminPin)
-                            }
+                            enteredPin = ""
+                            errorMessage = null
                         }
                     )
                 }
@@ -490,7 +486,7 @@ private fun KeypadNumpad(
         listOf("1", "2", "3"),
         listOf("4", "5", "6"),
         listOf("7", "8", "9"),
-        listOf("BIO", "0", "DEL")
+        listOf("CLR", "0", "DEL")
     )
 
     Column(
@@ -505,8 +501,8 @@ private fun KeypadNumpad(
             ) {
                 row.forEach { key ->
                     when (key) {
-                        "BIO" -> {
-                            // Biometric Quick Unlock Key
+                        "CLR" -> {
+                            // Clear All PIN Input Key
                             Surface(
                                 shape = CircleShape,
                                 color = SurfaceLight,
@@ -515,15 +511,15 @@ private fun KeypadNumpad(
                                     .size(64.dp)
                                     .clip(CircleShape)
                                     .clickable(enabled = enabled) { onBiometricOrClearClick() }
-                                    .testTag("numpad_key_biometric"),
+                                    .testTag("numpad_key_clear"),
                                 shadowElevation = 1.dp
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Default.Fingerprint,
-                                        contentDescription = "Alama ya Kidole",
+                                        imageVector = Icons.Default.Clear,
+                                        contentDescription = "Futa zote",
                                         tint = IndigoPrimary,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(24.dp)
                                     )
                                 }
                             }

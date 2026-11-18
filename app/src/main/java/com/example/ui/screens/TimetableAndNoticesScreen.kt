@@ -259,7 +259,8 @@ fun TimetableAndNoticesScreen(
                                 onPlayVideo = { playingVideoMaterial = it },
                                 onOpenDocument = { viewingDocumentMaterial = it },
                                 onDownload = { viewModel.downloadMaterial(it.id) },
-                                onDeleteDownload = { viewModel.removeDownloadedMaterial(it.id) }
+                                onDeleteDownload = { viewModel.removeDownloadedMaterial(it.id) },
+                                onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) }
                             )
                         }
                     }
@@ -308,6 +309,7 @@ fun TimetableAndNoticesScreen(
                 onDismiss = { playingVideoMaterial = null },
                 onToggleBookmark = { viewModel.toggleBookmark(it) },
                 onDownload = { viewModel.downloadMaterial(it) },
+                onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
                 userEmail = currentUser?.email.orEmpty(),
                 localReadableFile = preparedLocalFile
             )
@@ -322,6 +324,7 @@ fun TimetableAndNoticesScreen(
                 onDismiss = { viewingDocumentMaterial = null },
                 onDownload = { viewModel.downloadMaterial(it.id) },
                 onToggleBookmark = { viewModel.toggleBookmark(it) },
+                onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
                 localReadableFile = preparedLocalFile,
                 isPreparingFile = isPreparingFile,
                 onPrepareAndOpenExternal = { mat ->

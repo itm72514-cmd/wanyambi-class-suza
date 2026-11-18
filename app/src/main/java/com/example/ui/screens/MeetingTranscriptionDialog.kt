@@ -83,6 +83,8 @@ fun MeetingTranscriptionDialog(
     var selectedLanguage by remember { mutableStateOf("sw-TZ") } // "sw-TZ" au "en-US"
     var showSavedTranscriptsTab by remember { mutableStateOf(false) }
     var permissionDeniedAlert by remember { mutableStateOf(false) }
+    var recordingConsentGranted by remember { mutableStateOf(false) }
+    var showConsentRequiredHint by remember { mutableStateOf(false) }
 
     // Sync confirmed speech into editable text area
     LaunchedEffect(confirmedText) {
@@ -278,6 +280,38 @@ fun MeetingTranscriptionDialog(
                                 .padding(14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            // Explicit participant consent checkbox
+                            Surface(
+                                color = if (showConsentRequiredHint && !recordingConsentGranted) RoseContainer.copy(alpha = 0.6f) else IndigoContainer.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 10.dp)
+                                    .clickable {
+                                        recordingConsentGranted = !recordingConsentGranted
+                                        if (recordingConsentGranted) showConsentRequiredHint = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = recordingConsentGranted,
+                                        onCheckedChange = {
+                                            recordingConsentGranted = it
+                                            if (it) showConsentRequiredHint = false
+                                        }
+                                    )
+                                    Text(
+                                        text = "Ninathibitisha washiriki wa mkutano wamejulishwa na kuridhia maneno ya kipindi kunukuliwa (maandishi pekee yanahifadhiwa).",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            color = if (showConsentRequiredHint && !recordingConsentGranted) RoseAccent else TextPrimaryDark
+                                        )
+                                    )
+                                }
+                            }
+
                             // Pulsing Mic Button
                             Box(
                                 modifier = Modifier
@@ -287,13 +321,17 @@ fun MeetingTranscriptionDialog(
                                     .background(
                                         if (isListening) {
                                             Brush.linearGradient(listOf(RoseAccent, Color(0xFFE11D48)))
-                                        } else {
+                                        } else if (recordingConsentGranted) {
                                             Brush.linearGradient(listOf(EmeraldAccent, Color(0xFF047857)))
+                                        } else {
+                                            Brush.linearGradient(listOf(TextMutedDark, TextSecondaryDark))
                                         }
                                     )
                                     .clickable {
                                         if (isListening) {
                                             transcriber.stopListening()
+                                        } else if (!recordingConsentGranted) {
+                                            showConsentRequiredHint = true
                                         } else {
                                             val hasPermission = ContextCompat.checkSelfPermission(
                                                 context,

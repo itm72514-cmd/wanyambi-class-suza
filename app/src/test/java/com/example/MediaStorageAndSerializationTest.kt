@@ -179,4 +179,14 @@ class MediaStorageAndSerializationTest {
             MediaStorageManager.normalizeExternalMediaUrl(dropbox)
         )
     }
+
+    @Test
+    fun isWebStreamingPageUrl_identifiesStreamingPagesAndFreeCloudCeilingIsTwelveMb() {
+        assertEquals(12L * 1024L * 1024L, MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES)
+        assertTrue(MediaStorageManager.isWebStreamingPageUrl("https://www.youtube.com/watch?v=abc123"))
+        assertTrue(MediaStorageManager.isWebStreamingPageUrl("https://youtu.be/abc123"))
+        assertTrue(MediaStorageManager.isWebStreamingPageUrl("https://vimeo.com/123456"))
+        assertFalse(MediaStorageManager.isWebStreamingPageUrl("https://cdn.example.com/lecture.mp4"))
+        assertFalse(MediaStorageManager.isWebStreamingPageUrl("firestore_cloud://cloud_files/mat_123"))
+    }
 }

@@ -2,24 +2,33 @@ package com.example.data.repository
 
 import android.content.ActivityNotFoundException
 import android.content.ContentResolver
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import android.webkit.MimeTypeMap
 import android.widget.Toast
 import androidx.core.content.FileProvider
+import com.example.R
 import com.example.data.local.EncryptedFileStorage
 import com.example.data.model.MaterialItem
 import com.example.data.model.MaterialType
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -72,6 +81,33 @@ object MediaStorageManager {
 
     @Volatile
     var storageBucketUnavailable: Boolean = false
+
+    @Volatile
+    private var configuredDatabaseId: String? = null
+
+    fun configureDatabase(context: Context) {
+        if (configuredDatabaseId.isNullOrBlank()) {
+            val dbId = runCatching {
+                context.applicationContext.getString(R.string.firestore_database_id)
+            }.getOrNull()
+            if (!dbId.isNullOrBlank()) {
+                configuredDatabaseId = dbId
+            }
+        }
+    }
+
+    private fun getFirestore(context: Context? = null): FirebaseFirestore {
+        context?.let { configureDatabase(it) }
+        val dbId = configuredDatabaseId
+            ?: context?.applicationContext?.let { ctx ->
+                runCatching { ctx.getString(R.string.firestore_database_id) }.getOrNull()
+            }
+        return if (!dbId.isNullOrBlank()) {
+            FirebaseFirestore.getInstance(dbId)
+        } else {
+            throw IllegalStateException("Firestore database ID haijawekwa. Tafadhali jaribu tena.")
+        }
+    }
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -224,8 +260,17 @@ object MediaStorageManager {
         onProgress: (Float) -> Unit = {}
     ): Result<UploadedStorageResult> = withContext(Dispatchers.IO) {
         runCatching {
+            configureDatabase(context)
             val info = inspectUri(context, uri, fallbackType)
             val isImage = isAvatar || info.detectedType == MaterialType.PHOTO || info.mimeType.startsWith("image/", true)
+
+            if (storageBucketUnavailable && !isImage && info.sizeBytes > MAX_FIRESTORE_CLOUD_BYTES) {
+                val actualMb = ((info.sizeBytes.toDouble() / (1024.0 * 1024.0)) * 100.0).toLong() / 100.0
+                throw IllegalStateException(
+                    "Faili ina ukubwa wa $actualMb MB (imezidi kikomo cha bure cha 12 MB bila Blaze Storage). " +
+                        "Punguza ukubwa wa faili AU ipakie kwenye Google Drive / YouTube kisha ubandike kiungo (URL) hapa."
+                )
+            }
 
             val preparedBytes: ByteArray?
             val effectiveFileName: String
@@ -252,35 +297,37 @@ object MediaStorageManager {
             }
 
             if (!storageBucketUnavailable) {
-                val storageAttempt = uploadBytesOrUriToFirebaseStorage(
-                    context = context,
-                    storageFolderPath = storageFolderPath,
-                    exactStoragePath = exactStoragePath,
-                    uri = uri,
-                    precompressedBytes = preparedBytes,
-                    fileName = effectiveFileName,
-                    mimeType = effectiveMime,
-                    sizeBytesHint = info.sizeBytes,
-                    onProgress = onProgress
-                )
-                if (storageAttempt.isSuccess) {
-                    return@runCatching storageAttempt.getOrThrow()
-                }
-                val err = storageAttempt.exceptionOrNull()
-                val msg = err?.message.orEmpty()
-                val isStorageNotProvisioned = msg.contains("404") ||
-                    msg.contains("Not Found", ignoreCase = true) ||
-                    msg.contains("Object does not exist", ignoreCase = true) ||
-                    msg.contains("bucket", ignoreCase = true) ||
-                    msg.contains("Blaze", ignoreCase = true) ||
-                    msg.contains("Permission denied", ignoreCase = true) ||
-                    msg.contains("403")
-                if (!isStorageNotProvisioned && msg.isNotBlank()) {
-                    // Still try free Firestore fallback if file <= 12 MB so users aren't blocked
+                val hasBucket = !runCatching {
+                    FirebaseApp.getInstance().options.storageBucket
+                }.getOrNull().isNullOrBlank()
+
+                if (!hasBucket) {
                     storageBucketUnavailable = true
                 } else {
+                    val storageAttempt = uploadBytesOrUriToFirebaseStorage(
+                        context = context,
+                        storageFolderPath = storageFolderPath,
+                        exactStoragePath = exactStoragePath,
+                        uri = uri,
+                        precompressedBytes = preparedBytes,
+                        fileName = effectiveFileName,
+                        mimeType = effectiveMime,
+                        sizeBytesHint = info.sizeBytes,
+                        onProgress = onProgress
+                    )
+                    if (storageAttempt.isSuccess) {
+                        return@runCatching storageAttempt.getOrThrow()
+                    }
                     storageBucketUnavailable = true
                 }
+            }
+
+            if (!isImage && info.sizeBytes > MAX_FIRESTORE_CLOUD_BYTES) {
+                val actualMb = ((info.sizeBytes.toDouble() / (1024.0 * 1024.0)) * 100.0).toLong() / 100.0
+                throw IllegalStateException(
+                    "Faili ina ukubwa wa $actualMb MB (imezidi kikomo cha bure cha 12 MB bila Blaze Storage). " +
+                        "Punguza ukubwa wa faili AU ipakie kwenye Google Drive / YouTube (bure) kisha ubandike kiungo (URL) hapa."
+                )
             }
 
             // Free Spark-Plan Cloud Firestore Storage Fallback (zero card / zero Blaze needed)
@@ -294,6 +341,7 @@ object MediaStorageManager {
                 }
 
             uploadBytesToFirestoreCloud(
+                context = context,
                 bytes = rawBytes,
                 fileName = effectiveFileName,
                 mimeType = effectiveMime,
@@ -316,7 +364,12 @@ object MediaStorageManager {
     ): Result<UploadedStorageResult> = runCatching {
         val safeName = "${System.currentTimeMillis()}_${sanitizeStorageFileName(fileName)}"
         val fullStoragePath = exactStoragePath ?: "${storageFolderPath.trimEnd('/')}/$safeName"
-        val storageRef = FirebaseStorage.getInstance().reference.child(fullStoragePath)
+        val storage = FirebaseStorage.getInstance().apply {
+            maxUploadRetryTimeMillis = 5_000L
+            maxDownloadRetryTimeMillis = 5_000L
+            maxOperationRetryTimeMillis = 5_000L
+        }
+        val storageRef = storage.reference.child(fullStoragePath)
 
         val tempUploadFile = File(context.cacheDir, "upload_$safeName")
         try {
@@ -341,13 +394,29 @@ object MediaStorageManager {
 
             val downloadUri = suspendCancellableCoroutine<Uri> { cont ->
                 val uploadTask = storageRef.putFile(Uri.fromFile(tempUploadFile), metadata)
+                val hasMadeProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+                val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
+                    delay(7_500L)
+                    if (!hasMadeProgress.get() && cont.isActive) {
+                        uploadTask.cancel()
+                        cont.resumeWithException(
+                            IllegalStateException("Firebase Storage haijawashwa au haina jibu la haraka; inahamia Wingu la Bure.")
+                        )
+                    }
+                }
                 uploadTask.addOnProgressListener { snapshot ->
+                    if (snapshot.bytesTransferred > 0L) {
+                        hasMadeProgress.set(true)
+                        watchdogJob.cancel()
+                    }
                     val total = snapshot.totalByteCount
                     if (total > 0) {
                         onProgress((snapshot.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.99f))
                     }
                 }
                 uploadTask.addOnSuccessListener {
+                    hasMadeProgress.set(true)
+                    watchdogJob.cancel()
                     storageRef.downloadUrl
                         .addOnSuccessListener { url ->
                             onProgress(1f)
@@ -358,9 +427,13 @@ object MediaStorageManager {
                         }
                 }
                 uploadTask.addOnFailureListener { err ->
+                    watchdogJob.cancel()
                     if (cont.isActive) cont.resumeWithException(err)
                 }
-                cont.invokeOnCancellation { uploadTask.cancel() }
+                cont.invokeOnCancellation {
+                    watchdogJob.cancel()
+                    uploadTask.cancel()
+                }
             }
 
             val sizeMb = ((actualBytes.toDouble() / (1024.0 * 1024.0)) * 100.0).toLong() / 100.0
@@ -378,6 +451,7 @@ object MediaStorageManager {
     }
 
     private suspend fun uploadBytesToFirestoreCloud(
+        context: Context,
         bytes: ByteArray,
         fileName: String,
         mimeType: String,
@@ -390,7 +464,7 @@ object MediaStorageManager {
         val uid = FirebaseAuth.getInstance().currentUser?.uid
             ?: throw IllegalStateException("Tafadhali ingia kwenye akaunti yako kwanza.")
 
-        val fs = FirebaseFirestore.getInstance()
+        val fs = getFirestore(context)
         val fileId = "cf_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val totalBytes = bytes.size
         val chunkCount = ((totalBytes + FIRESTORE_CHUNK_RAW_BYTES - 1) / FIRESTORE_CHUNK_RAW_BYTES).coerceAtLeast(1)
@@ -524,20 +598,22 @@ object MediaStorageManager {
         val existing = cacheDir.listFiles()?.firstOrNull { it.name.startsWith("${fileId}_") && it.length() > 0L }
         if (existing != null) return@withContext existing
 
+        configureDatabase(context)
         val outFile = File(cacheDir, "${fileId}_$safeHint")
         val ok = runCatching {
-            downloadFirestoreCloudFileToFile(fileId, outFile) {}
+            downloadFirestoreCloudFileToFile(context, fileId, outFile) {}
             outFile.exists() && outFile.length() > 0L
         }.getOrDefault(false)
         if (ok) outFile else null
     }
 
     private suspend fun downloadFirestoreCloudFileToFile(
+        context: Context?,
         fileId: String,
         destFile: File,
         onProgress: (Float) -> Unit
     ) {
-        val fs = FirebaseFirestore.getInstance()
+        val fs = getFirestore(context)
         val metaSnap = fs.collection(COLLECTION_CLOUD_FILES).document(fileId).get().awaitTask()
         if (!metaSnap.exists()) {
             throw IllegalStateException("Faili haipatikani kwenye wingu (huenda imefutwa).")
@@ -584,7 +660,11 @@ object MediaStorageManager {
         onProgress = onProgress
     )
 
-    suspend fun deleteFromFirebaseStorage(storagePath: String, urlOrPath: String = ""): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deleteFromFirebaseStorage(
+        storagePath: String,
+        urlOrPath: String = "",
+        context: Context? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val cloudId = when {
                 urlOrPath.startsWith(FIRESTORE_CLOUD_PREFIX) -> urlOrPath.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
@@ -592,12 +672,15 @@ object MediaStorageManager {
                 else -> ""
             }
             if (cloudId.isNotBlank()) {
-                val fs = FirebaseFirestore.getInstance()
+                val fs = getFirestore(context)
                 val chunks = fs.collection(COLLECTION_CLOUD_FILES).document(cloudId).collection(SUBCOLLECTION_CHUNKS).get().awaitTask()
                 chunks.documents.forEach { it.reference.delete().awaitTask() }
                 fs.collection(COLLECTION_CLOUD_FILES).document(cloudId).delete().awaitTask()
             } else if (storagePath.isNotBlank() && !storageBucketUnavailable) {
-                FirebaseStorage.getInstance().reference.child(storagePath).delete().awaitTask()
+                val storage = FirebaseStorage.getInstance().apply {
+                    maxOperationRetryTimeMillis = 5_000L
+                }
+                storage.reference.child(storagePath).delete().awaitTask()
             }
             Unit
         }
@@ -635,16 +718,22 @@ object MediaStorageManager {
         onProgress: (Float) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            configureDatabase(context)
             val cleanName = resolvePreferredFileName(material)
             val tempFile = File(getOpenCacheDir(context), "${material.id}_$cleanName")
 
             when {
                 material.urlOrPath.startsWith(FIRESTORE_CLOUD_PREFIX) -> {
                     val fileId = material.urlOrPath.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
-                    downloadFirestoreCloudFileToFile(fileId, tempFile, onProgress)
+                    downloadFirestoreCloudFileToFile(context, fileId, tempFile, onProgress)
                 }
                 material.urlOrPath.startsWith("http://", ignoreCase = true) ||
                     material.urlOrPath.startsWith("https://", ignoreCase = true) -> {
+                    if (isWebStreamingPageUrl(material.urlOrPath)) {
+                        throw IllegalStateException(
+                            "Kiungo hiki ni ukurasa wa tovuti/YouTube, si faili la moja kwa moja. Tumia kitufe cha kufungua mtandaoni."
+                        )
+                    }
                     val effectiveUrl = normalizeExternalMediaUrl(material.urlOrPath)
                     val request = Request.Builder().url(effectiveUrl).build()
                     httpClient.newCall(request).execute().use { response ->
@@ -652,6 +741,10 @@ object MediaStorageManager {
                             throw IllegalStateException("Seva imekataa kupakua (HTTP ${response.code}).")
                         }
                         val body = response.body ?: throw IllegalStateException("Hakuna data kwenye kiungo hiki.")
+                        val contentType = body.contentType()?.toString().orEmpty()
+                        if (contentType.contains("text/html", ignoreCase = true)) {
+                            throw IllegalStateException("Kiungo kimerudisha ukurasa wa tovuti badala ya faili la media.")
+                        }
                         val total = body.contentLength()
                         FileOutputStream(tempFile).use { fos ->
                             body.byteStream().use { input ->
@@ -670,17 +763,49 @@ object MediaStorageManager {
                     }
                 }
                 material.storagePath.isNotBlank() -> {
-                    val ref = FirebaseStorage.getInstance().reference.child(material.storagePath)
+                    if (storageBucketUnavailable) {
+                        throw IllegalStateException("Nyenzo hii haina faili la wingu linalopatikana kwa kupakua.")
+                    }
+                    val storage = FirebaseStorage.getInstance().apply {
+                        maxDownloadRetryTimeMillis = 5_000L
+                        maxOperationRetryTimeMillis = 5_000L
+                    }
+                    val ref = storage.reference.child(material.storagePath)
                     suspendCancellableCoroutine<Unit> { cont ->
                         val task = ref.getFile(tempFile)
+                        val hasBytes = java.util.concurrent.atomic.AtomicBoolean(false)
+                        val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
+                            delay(8_000L)
+                            if (!hasBytes.get() && cont.isActive) {
+                                task.cancel()
+                                storageBucketUnavailable = true
+                                cont.resumeWithException(
+                                    IllegalStateException("Upakuaji kutoka Firebase Storage umechelewa au hakuna faili.")
+                                )
+                            }
+                        }
                         task.addOnProgressListener { snap ->
+                            if (snap.bytesTransferred > 0L) {
+                                hasBytes.set(true)
+                                watchdogJob.cancel()
+                            }
                             if (snap.totalByteCount > 0) {
                                 onProgress((snap.bytesTransferred.toFloat() / snap.totalByteCount.toFloat()).coerceIn(0f, 0.99f))
                             }
                         }
-                        task.addOnSuccessListener { if (cont.isActive) cont.resume(Unit) }
-                        task.addOnFailureListener { e -> if (cont.isActive) cont.resumeWithException(e) }
-                        cont.invokeOnCancellation { task.cancel() }
+                        task.addOnSuccessListener {
+                            watchdogJob.cancel()
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                        task.addOnFailureListener { e ->
+                            watchdogJob.cancel()
+                            storageBucketUnavailable = true
+                            if (cont.isActive) cont.resumeWithException(e)
+                        }
+                        cont.invokeOnCancellation {
+                            watchdogJob.cancel()
+                            task.cancel()
+                        }
                     }
                 }
                 material.urlOrPath.startsWith("content://") -> {
@@ -814,6 +939,87 @@ object MediaStorageManager {
         } catch (e: Exception) {
             Toast.makeText(context, "Imeshindikana kufungua kiungo hiki.", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Exports a course or chat video/document/audio/image directly to the phone's public
+     * Downloads/WanyambiClass folder via MediaStore (zero permissions on Android 10+),
+     * or via FileProvider save/share sheet on Android 9 and below.
+     */
+    suspend fun exportMaterialToPublicDownloads(
+        context: Context,
+        material: MaterialItem,
+        encryptedStorage: EncryptedFileStorage,
+        onProgress: (Float) -> Unit = {}
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            configureDatabase(context)
+            var sourceFile = prepareReadableLocalFile(context, material, encryptedStorage)
+            if (sourceFile == null || !sourceFile.exists() || sourceFile.length() == 0L) {
+                downloadMaterialToLocal(context, material, encryptedStorage, onProgress).getOrThrow()
+                sourceFile = prepareReadableLocalFile(context, material, encryptedStorage)
+            }
+            val fileToExport = sourceFile
+                ?: throw IllegalStateException("Imeshindikana kupata faili ya kuhifadhi kwenye simu.")
+
+            val fileName = resolvePreferredFileName(material)
+            val resolvedMime = material.mimeType.ifBlank { inferMimeType(fileName, material.type) }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/WanyambiClass")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw IllegalStateException("Imeshindikana kufungua folda ya Downloads kwenye simu.")
+
+                try {
+                    resolver.openOutputStream(itemUri)?.use { output ->
+                        fileToExport.inputStream().use { input ->
+                            input.copyTo(output, bufferSize = 32 * 1024)
+                        }
+                    } ?: throw IllegalStateException("Imeshindikana kuandika faili kwenye Downloads.")
+
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(itemUri, values, null, null)
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(itemUri, null, null) }
+                    throw e
+                }
+                "Imehifadhiwa kwenye simu: Downloads/WanyambiClass/$fileName"
+            } else {
+                val authority = "${context.packageName}.fileprovider"
+                val contentUri = FileProvider.getUriForFile(context, authority, fileToExport)
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = resolvedMime
+                    putExtra(Intent.EXTRA_STREAM, contentUri)
+                    putExtra(Intent.EXTRA_SUBJECT, material.title)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                withContext(Dispatchers.Main) {
+                    context.startActivity(
+                        Intent.createChooser(sendIntent, "Hifadhi faili ($fileName)").apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                    )
+                }
+                "Chagua mahali pa kuhifadhi faili ($fileName)"
+            }
+        }
+    }
+
+    fun isWebStreamingPageUrl(url: String): Boolean {
+        val lower = url.trim().lowercase()
+        if (lower.isBlank()) return false
+        return lower.contains("youtube.com/watch") ||
+            lower.contains("youtube.com/shorts") ||
+            lower.contains("youtu.be/") ||
+            lower.contains("vimeo.com/") ||
+            lower.contains("drive.google.com/drive/folders")
     }
 
     fun isDirectPlayableMediaUrl(url: String, mimeType: String = ""): Boolean {

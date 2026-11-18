@@ -126,6 +126,11 @@ service cloud.firestore {
     }
 
     // --- CLASS SETTINGS COLLECTION ---
+    match /class_settings/admin_security {
+      allow read: if isStaff();
+      allow create, update, delete: if isSuper();
+    }
+
     match /class_settings/{settingId} {
       allow read: if isStaff() || approvedAndBound();
       allow create, update: if isStaff();
@@ -175,18 +180,18 @@ service cloud.firestore {
 
     // --- FREE CLOUD FILES (Firestore Spark-Plan File Storage without Blaze) ---
     match /cloud_files/{fileId} {
-      allow read: if isAuthenticated();
-      allow create, update: if isAuthenticated()
+      allow read: if isStaff() || approvedAndBound();
+      allow create, update: if (isStaff() || approvedAndBound())
         && request.resource.data.uploader_id == request.auth.uid
         && request.resource.data.keys().hasAll(['file_name', 'mime_type', 'size_bytes', 'chunk_count', 'uploader_id', 'created_at']);
-      allow delete: if isStaff() || (isAuthenticated() && resource.data.uploader_id == request.auth.uid);
+      allow delete: if isStaff() || ((isStaff() || approvedAndBound()) && resource.data.uploader_id == request.auth.uid);
 
       match /chunks/{chunkId} {
-        allow read: if isAuthenticated();
-        allow create, update: if isAuthenticated()
+        allow read: if isStaff() || approvedAndBound();
+        allow create, update: if (isStaff() || approvedAndBound())
           && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid;
         allow delete: if isStaff()
-          || (isAuthenticated() && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid);
+          || ((isStaff() || approvedAndBound()) && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid);
       }
     }
   }

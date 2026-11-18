@@ -297,59 +297,8 @@ fun NotificationCenterDialog(
                     }
                 }
 
-                // Admin Testing Controls
-                if (currentUser?.role?.isAdmin == true) {
-                    item {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Card(
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Default.SendToMobile, contentDescription = null, tint = IndigoPrimary)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Jaribu Kutuma Arifa za FCM (Admin Push Simulator)",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
-
-                                Text(
-                                    text = "Bonyeza kitufe hapa chini kujaribu mtiririko halisi wa arifa ya FCM kwa wanafunzi:",
-                                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
-                                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { viewModel.sendTestPushNotification(context, NotificationCategory.NEW_MATERIAL) },
-                                        modifier = Modifier.weight(1f).testTag("test_push_material_btn"),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text("Nyenzo Mpya", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = { viewModel.sendTestPushNotification(context, NotificationCategory.UPCOMING_MEETING) },
-                                        modifier = Modifier.weight(1f).testTag("test_push_meeting_btn"),
-                                        shape = RoundedCornerShape(8.dp)
-                                    ) {
-                                        Text("Mkutano Mpya", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
                 item {
-                    Spacer(modifier = Modifier.height(30.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                 }
             }
         }
@@ -364,7 +313,7 @@ fun NotificationCard(
     val (iconColor, iconVector) = when (payload.category) {
         NotificationCategory.NEW_MATERIAL -> Pair(EmeraldAccent, Icons.Default.MenuBook)
         NotificationCategory.UPCOMING_MEETING -> Pair(IndigoPrimary, Icons.Default.VideoCall)
-        NotificationCategory.GROUP_CHAT -> Pair(Color(0xFF8B5CF6), Icons.Default.Forum)
+        NotificationCategory.GROUP_CHAT -> Pair(IndigoAccent, Icons.Default.Forum)
         NotificationCategory.ANNOUNCEMENT -> Pair(AmberGold, Icons.Default.Campaign)
         NotificationCategory.GENERAL -> Pair(IndigoPrimary, Icons.Default.Notifications)
     }

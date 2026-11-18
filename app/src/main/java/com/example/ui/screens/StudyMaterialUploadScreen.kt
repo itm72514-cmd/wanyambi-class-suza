@@ -202,12 +202,12 @@ fun StudyMaterialUploadScreen(
                 .background(SurfaceVariantLight)
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header Banner
+            // Compact Header Banner
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = Color.Transparent),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -215,12 +215,12 @@ fun StudyMaterialUploadScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(Brush.linearGradient(listOf(IndigoPrimary, IndigoLight)))
-                        .padding(18.dp)
+                        .padding(14.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.2f)),
                             contentAlignment = Alignment.Center
@@ -229,10 +229,10 @@ fun StudyMaterialUploadScreen(
                                 imageVector = Icons.Default.CloudUpload,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = when {
@@ -426,7 +426,7 @@ fun StudyMaterialUploadScreen(
                         MaterialTypeChip(
                             label = "Sauti / Audio",
                             icon = Icons.Default.GraphicEq,
-                            accent = Color(0xFF0D9488),
+                            accent = IndigoAccent,
                             selected = selectedType == MaterialType.AUDIO,
                             onClick = {
                                 selectedType = MaterialType.AUDIO
@@ -437,7 +437,7 @@ fun StudyMaterialUploadScreen(
                         MaterialTypeChip(
                             label = "Picha",
                             icon = Icons.Default.Image,
-                            accent = Color(0xFF8B5CF6),
+                            accent = AmberGold,
                             selected = selectedType == MaterialType.PHOTO,
                             onClick = {
                                 selectedType = MaterialType.PHOTO
@@ -551,10 +551,41 @@ fun StudyMaterialUploadScreen(
                                         )
                                     )
                                     if (pickedFileInfo != null) {
+                                        val picked = pickedFileInfo!!
+                                        val isLargeNonImage = !picked.mimeType.startsWith("image/", true) &&
+                                            picked.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES
                                         Text(
-                                            text = "Aina: ${pickedFileInfo!!.mimeType} • Ukubwa: ${pickedFileInfo!!.sizeMb} MB",
-                                            style = MaterialTheme.typography.labelSmall.copy(color = EmeraldAccent, fontWeight = FontWeight.SemiBold)
+                                            text = "Aina: ${picked.mimeType} • Ukubwa: ${picked.sizeMb} MB",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = if (isLargeNonImage) AmberGold else EmeraldAccent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         )
+                                        if (isLargeNonImage) {
+                                            Surface(
+                                                color = AmberContainer,
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "Faili hili ni kubwa (${picked.sizeMb} MB > 12 MB). Kama Firebase Storage haijawashwa kwenye project, weka video YouTube/Google Drive kisha bandika kiungo chake ili isikwame.",
+                                                        style = MaterialTheme.typography.labelSmall.copy(color = TextPrimaryDark)
+                                                    )
+                                                    TextButton(
+                                                        onClick = { sourceMode = UploadSourceMode.INTERNET_URL },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Tumia Kiungo (Drive / YouTube)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     Button(
                                         onClick = { launchPickerForCurrentType() },
@@ -865,7 +896,7 @@ fun StudyMaterialUploadScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }

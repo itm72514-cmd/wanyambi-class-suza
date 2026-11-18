@@ -36,6 +36,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import android.widget.Toast
+import com.example.data.local.EncryptedFileStorage
 import com.example.data.model.CourseSubject
 import com.example.data.model.MaterialItem
 import com.example.data.model.MaterialType
@@ -43,6 +45,7 @@ import com.example.data.repository.MediaStorageManager
 import com.example.ui.components.StudentWatermarkOverlay
 import com.example.ui.theme.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
 
@@ -65,7 +68,7 @@ fun formatVideoDuration(millis: Long): String {
 /**
  * Media3 ExoPlayer dialog supporting real Video & Audio playback
  * from Firebase Storage URLs, direct HTTPS streams, and offline cached files,
- * plus safe external browser/YouTube fallback for web links.
+ * plus direct Save to Downloads and safe external browser/YouTube fallback.
  */
 @OptIn(UnstableApi::class)
 @Composable
@@ -75,12 +78,15 @@ fun LessonVideoPlayerDialog(
     onDismiss: () -> Unit,
     onToggleBookmark: ((String) -> Unit)? = null,
     onDownload: ((String) -> Unit)? = null,
+    onSaveToPhone: ((MaterialItem) -> Unit)? = null,
     userEmail: String = "",
     localReadableFile: File? = null
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isAudio = material.type == MaterialType.AUDIO
     val effectiveWatermarkEmail = userEmail.ifBlank { "Wanyambi Class (SUZA)" }
+    var isSavingToPhone by remember { mutableStateOf(false) }
 
     val isFirestoreCloudUrl = material.urlOrPath.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
     var resolvedCloudFile by remember(material.id, material.urlOrPath) { mutableStateOf<File?>(null) }
@@ -196,8 +202,8 @@ fun LessonVideoPlayerDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0F172A))
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                        .background(AcademicNavyDark)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
@@ -218,13 +224,13 @@ fun LessonVideoPlayerDialog(
                         )
                         Text(
                             text = "${course?.code ?: material.courseId} • ${if (isAudio) "SAUTI / AUDIO" else "VIDEO"} • ${material.fileSizeMb} MB",
-                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFF94A3B8)),
+                            style = MaterialTheme.typography.labelSmall.copy(color = Color(0xFFB4C5C8)),
                             maxLines = 1
                         )
                     }
                     if (exoPlayer != null) {
                         TextButton(onClick = { showSpeedDialog = true }) {
-                            Text("${playbackSpeed}x", color = EmeraldAccent, fontWeight = FontWeight.Bold)
+                            Text("${playbackSpeed}x", color = EmeraldLight, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -233,7 +239,7 @@ fun LessonVideoPlayerDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isAudio) 230.dp else 260.dp)
+                        .height(if (isAudio) 200.dp else 235.dp)
                         .background(Color.Black),
                     contentAlignment = Alignment.Center
                 ) {
@@ -242,8 +248,8 @@ fun LessonVideoPlayerDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xFF1E293B))
-                                    .padding(24.dp),
+                                    .background(AcademicNavy)
+                                    .padding(18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
@@ -284,13 +290,13 @@ fun LessonVideoPlayerDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xFF1E293B))
-                                    .padding(20.dp),
+                                    .background(AcademicNavy)
+                                    .padding(18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(40.dp))
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(36.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Text(
                                     text = playerError ?: "Hitilafu ya uchezaji",
                                     color = Color.White,
@@ -298,7 +304,7 @@ fun LessonVideoPlayerDialog(
                                     textAlign = TextAlign.Center
                                 )
                                 if (material.urlOrPath.startsWith("http", ignoreCase = true)) {
-                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Spacer(modifier = Modifier.height(10.dp))
                                     OutlinedButton(
                                         onClick = { MediaStorageManager.openUrlInBrowser(context, material.urlOrPath) },
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
@@ -314,8 +320,8 @@ fun LessonVideoPlayerDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Brush.linearGradient(listOf(Color(0xFF0F172A), Color(0xFF0D9488))))
-                                    .padding(20.dp),
+                                    .background(Brush.linearGradient(listOf(AcademicNavyDark, IndigoPrimary)))
+                                    .padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.SpaceBetween
                             ) {
@@ -428,8 +434,8 @@ fun LessonVideoPlayerDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .background(Color(0xFF1E293B))
-                                    .padding(20.dp),
+                                    .background(AcademicNavy)
+                                    .padding(18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
@@ -451,79 +457,128 @@ fun LessonVideoPlayerDialog(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
                         text = material.title,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
-                    Text(
-                        text = material.description,
-                        style = MaterialTheme.typography.bodyMedium.copy(color = TextSecondaryDark)
-                    )
+                    if (material.description.isNotBlank()) {
+                        Text(
+                            text = material.description,
+                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                        )
+                    }
 
-                    // Action Buttons Row (Download Offline + Bookmark + Open External)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (onDownload != null && !material.isDownloaded) {
-                            Button(
-                                onClick = { onDownload(material.id) },
-                                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Pakua Offline", fontWeight = FontWeight.Bold)
-                            }
-                        } else if (material.isDownloaded) {
-                            Surface(
-                                color = EmeraldContainer,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(Icons.Default.OfflinePin, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Imehifadhiwa Offline", color = EmeraldAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    // Primary Student Download Action: Save directly into phone Downloads/WanyambiClass
+                    if (!MediaStorageManager.isWebStreamingPageUrl(material.urlOrPath)) {
+                        Button(
+                            onClick = {
+                                if (onSaveToPhone != null) {
+                                    onSaveToPhone(material)
+                                } else if (!isSavingToPhone) {
+                                    isSavingToPhone = true
+                                    coroutineScope.launch {
+                                        val res = MediaStorageManager.exportMaterialToPublicDownloads(
+                                            context = context,
+                                            material = material,
+                                            encryptedStorage = EncryptedFileStorage(context)
+                                        )
+                                        isSavingToPhone = false
+                                        val msg = res.getOrElse { it.message ?: "Imeshindikana kuhifadhi faili." }
+                                        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    }
                                 }
-                            }
-                        }
-
-                        if (onToggleBookmark != null) {
-                            OutlinedButton(
-                                onClick = {
-                                    isBookmarked = !isBookmarked
-                                    onToggleBookmark(material.id)
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                                    contentDescription = null,
-                                    tint = if (isBookmarked) IndigoPrimary else TextSecondaryDark,
-                                    modifier = Modifier.size(18.dp)
+                            },
+                            enabled = !isSavingToPhone,
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("player_save_downloads_btn")
+                        ) {
+                            if (isSavingToPhone) {
+                                CircularProgressIndicator(
+                                    color = Color.White,
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isBookmarked) "Imehifadhiwa" else "Hifadhi (Bookmark)")
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Inahifadhi kwenye Simu...", fontWeight = FontWeight.Bold)
+                            } else {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (isAudio) "Pakua Sauti Kwenye Simu (Downloads)" else "Pakua Video Kwenye Simu (Downloads)",
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
 
-                    if (localReadableFile != null && localReadableFile.exists()) {
+                    // Secondary Actions Row (Offline App Cache + Bookmark)
+                    if (onDownload != null || onToggleBookmark != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onDownload != null && !material.isDownloaded) {
+                                FilledTonalButton(
+                                    onClick = { onDownload(material.id) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Hifadhi App", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            } else if (material.isDownloaded) {
+                                Surface(
+                                    color = EmeraldContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Default.OfflinePin, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Offline Tayari", color = EmeraldAccent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+
+                            if (onToggleBookmark != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        isBookmarked = !isBookmarked
+                                        onToggleBookmark(material.id)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                        contentDescription = null,
+                                        tint = if (isBookmarked) IndigoPrimary else TextSecondaryDark,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isBookmarked) "Imehifadhiwa" else "Bookmark", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+
+                    if (effectiveLocalFile != null && effectiveLocalFile.exists()) {
                         OutlinedButton(
-                            onClick = { MediaStorageManager.openFileWithExternalApp(context, localReadableFile, material.mimeType) },
+                            onClick = { MediaStorageManager.openFileWithExternalApp(context, effectiveLocalFile, material.mimeType) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cheza / Fungua na App Nyingine ya Simu")
+                            Text("Cheza / Fungua na App Nyingine ya Simu", fontSize = 12.sp)
                         }
                     }
 

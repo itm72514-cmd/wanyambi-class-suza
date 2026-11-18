@@ -349,7 +349,7 @@ fun ChronologicalMeetingsView(
             }
 
             item {
-                Spacer(modifier = Modifier.height(80.dp))
+                Spacer(modifier = Modifier.height(48.dp))
             }
         }
 

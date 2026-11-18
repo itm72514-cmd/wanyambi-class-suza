@@ -234,9 +234,17 @@ fun WhatsAppStyleChatView(
     ) { uri: Uri? ->
         if (uri != null) {
             val info = MediaStorageManager.inspectUri(context, uri)
-            pendingFileUri = uri
-            pendingFileName = info.fileName
-            pendingFileType = info.detectedType
+            if (!info.mimeType.startsWith("image/", true) && info.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
+                Toast.makeText(
+                    context,
+                    "Faili ni kubwa (${info.sizeMb} MB). Kwa wingu la bure kwenye chat, tumia faili chini ya 12 MB au weka kiungo.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                pendingFileUri = uri
+                pendingFileName = info.fileName
+                pendingFileType = info.detectedType
+            }
         }
     }
 
@@ -245,9 +253,17 @@ fun WhatsAppStyleChatView(
     ) { uri: Uri? ->
         if (uri != null) {
             val info = MediaStorageManager.inspectUri(context, uri)
-            pendingFileUri = uri
-            pendingFileName = info.fileName
-            pendingFileType = info.detectedType
+            if (!info.mimeType.startsWith("image/", true) && info.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
+                Toast.makeText(
+                    context,
+                    "Faili ni kubwa (${info.sizeMb} MB). Kwa wingu la bure kwenye chat, tumia faili chini ya 12 MB au weka kiungo.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                pendingFileUri = uri
+                pendingFileName = info.fileName
+                pendingFileType = info.detectedType
+            }
         }
     }
 
@@ -455,7 +471,7 @@ fun WhatsAppStyleChatView(
                     ) {
                         DropdownMenuItem(
                             text = { Text("Picha au Video (Gallery)") },
-                            leadingIcon = { Icon(Icons.Default.PermMedia, contentDescription = null, tint = Color(0xFF8B5CF6)) },
+                            leadingIcon = { Icon(Icons.Default.PermMedia, contentDescription = null, tint = IndigoAccent) },
                             onClick = {
                                 showAttachmentMenu = false
                                 mediaPickerLauncher.launch(
@@ -465,7 +481,7 @@ fun WhatsAppStyleChatView(
                         )
                         DropdownMenuItem(
                             text = { Text("Sauti / Audio (MP3, Voice)") },
-                            leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color(0xFF0D9488)) },
+                            leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = IndigoPrimary) },
                             onClick = {
                                 showAttachmentMenu = false
                                 documentPickerLauncher.launch(arrayOf("audio/*"))
@@ -891,7 +907,7 @@ fun MeetingsListView(
             }
 
             item {
-                Spacer(modifier = Modifier.height(70.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -1262,25 +1278,25 @@ fun MeetingTranscriptsTabContent(
             if (filteredTranscripts.isEmpty()) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 24.dp)
+                            .padding(vertical = 10.dp)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(28.dp),
+                                .padding(18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Hearing,
                                 contentDescription = null,
                                 tint = TextMutedDark,
-                                modifier = Modifier.size(54.dp)
+                                modifier = Modifier.size(44.dp)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
                                 text = if (searchQuery.isBlank()) "Bado Hakuna Nakala Zilizorekodiwa" else "Hakuna nakala inayofanana na utafutaji",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
@@ -1291,7 +1307,7 @@ fun MeetingTranscriptsTabContent(
                                     color = TextSecondaryDark,
                                     textAlign = TextAlign.Center
                                 ),
-                                modifier = Modifier.padding(top = 6.dp)
+                                modifier = Modifier.padding(top = 4.dp)
                             )
                         }
                     }
@@ -1319,7 +1335,7 @@ fun MeetingTranscriptsTabContent(
             }
 
             item {
-                Spacer(modifier = Modifier.height(80.dp))
+                Spacer(modifier = Modifier.height(48.dp))
             }
         }
 

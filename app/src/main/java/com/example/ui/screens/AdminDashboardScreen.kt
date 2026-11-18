@@ -61,17 +61,17 @@ fun AdminDashboardScreen(
         modifier = modifier
             .fillMaxSize()
             .background(BackgroundLight)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Admin Banner
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = AcademicNavy),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -118,7 +118,7 @@ fun AdminDashboardScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     // Overview Metrics Grid
                     Row(
@@ -557,7 +557,7 @@ fun AdminDashboardScreen(
         }
 
         item {
-            Spacer(modifier = Modifier.height(60.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 
@@ -602,6 +602,7 @@ fun AdminDashboardScreen(
             Surface(modifier = Modifier.fillMaxSize()) {
                 SemesterGridManagementScreen(
                     viewModel = viewModel,
+                    showTopBar = true,
                     onSemesterSelected = { showGridManagementDialog = false }
                 )
             }

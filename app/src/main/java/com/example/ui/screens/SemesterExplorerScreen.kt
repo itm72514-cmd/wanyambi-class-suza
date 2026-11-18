@@ -278,6 +278,7 @@ fun SemesterExplorerScreen(
                             onAccessRestrictedItem = { restrictedDialogMaterial = it },
                             onDownloadMaterial = { viewModel.downloadMaterial(it) },
                             onRemoveDownloadedMaterial = { viewModel.removeDownloadedMaterial(it) },
+                            onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
                             onPrepareMaterialFile = { mat, cb -> viewModel.prepareMaterialFile(mat, cb) }
                         )
                     } else {
@@ -458,16 +459,16 @@ fun YearsOverviewView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = AcademicNavy),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -476,32 +477,32 @@ fun YearsOverviewView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(44.dp)
+                                    .size(36.dp)
                                     .clip(CircleShape)
                                     .background(IndigoPrimary),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.School, contentDescription = null, tint = Color.White)
+                                Icon(Icons.Default.School, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(
-                                    text = "Miundo ya Masomo ya Miaka 3",
+                                    text = "Masomo ya Miaka 3",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
                                     )
                                 )
                                 Text(
-                                    text = "Mfumo Rasmi wenye Semester 6 Kamili",
-                                    style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFFCBD5E1))
+                                    text = "Chagua Mwaka kufungua Semester 6",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFFCBD5E1), fontSize = 11.sp)
                                 )
                             }
                         }
 
                         Surface(
                             color = EmeraldAccent,
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
                                 text = "6 SEMESTERS",
@@ -513,12 +514,6 @@ fun YearsOverviewView(
                             )
                         }
                     }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = "Chagua Mwaka wa Masomo hapa chini ili kuona Semester mbili za mwaka huo na masomo yake yote:",
-                        style = MaterialTheme.typography.bodySmall.copy(color = Color(0xFFE2E8F0))
-                    )
                 }
             }
         }
@@ -548,7 +543,7 @@ fun AcademicYearCard(
     onExplore: () -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceLight),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = Modifier
@@ -556,7 +551,7 @@ fun AcademicYearCard(
             .clickable(onClick = onExplore)
             .testTag("year_card_${year.yearNumber}")
     ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(modifier = Modifier.padding(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -565,13 +560,13 @@ fun AcademicYearCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(
                                 when (year.yearNumber) {
-                                    1 -> Color(0xFF4338CA)
-                                    2 -> Color(0xFF059669)
-                                    else -> Color(0xFFD97706)
+                                    1 -> IndigoPrimary
+                                    2 -> EmeraldAccent
+                                    else -> AmberGold
                                 }
                             ),
                         contentAlignment = Alignment.Center
@@ -580,11 +575,11 @@ fun AcademicYearCard(
                             text = "Y${year.yearNumber}",
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 18.sp
+                            fontSize = 16.sp
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(14.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
 
                     Column {
                         Text(
@@ -605,9 +600,9 @@ fun AcademicYearCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
             HorizontalDivider(color = SurfaceVariantLight)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -647,25 +642,25 @@ fun YearSemestersView(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Rudi Nyuma")
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(4.dp))
                 Column {
                     Text(
                         text = "Mwaka wa $yearNumber (Year $yearNumber)",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextPrimaryDark)
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextPrimaryDark)
                     )
                     Text(
-                        text = "Chagua Semester ya kwanza au ya pili hapa chini:",
+                        text = "Chagua Semester ya kwanza au ya pili:",
                         style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
                     )
                 }
@@ -680,7 +675,7 @@ fun YearSemestersView(
             val docCount = semMaterials.count { it.type == MaterialType.NOTES || it.type == MaterialType.DOCUMENT }
 
             Card(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                 modifier = Modifier
@@ -688,7 +683,7 @@ fun YearSemestersView(
                     .clickable { onSelectSemester(sem.id) }
                     .testTag("sem_card_${sem.id}")
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.padding(14.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -736,9 +731,9 @@ fun YearSemestersView(
                         modifier = Modifier.padding(top = 4.dp)
                     )
 
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     HorizontalDivider(color = SurfaceVariantLight)
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -747,7 +742,7 @@ fun YearSemestersView(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             ResourceStatBadge(Icons.Default.PlayCircle, "$videoCount Video", RoseAccent)
-                            ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", Color(0xFF8B5CF6))
+                            ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", IndigoAccent)
                             ResourceStatBadge(Icons.Default.Description, "$docCount Nothi", EmeraldAccent)
                         }
 
@@ -786,22 +781,24 @@ fun SemesterCoursesView(
 
     Scaffold(
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onUploadClick,
-                containerColor = EmeraldAccent,
-                contentColor = Color.White,
-                icon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
-                text = { Text("Pakia Nyenzo ya Muhula", fontWeight = FontWeight.Bold) },
-                modifier = Modifier.testTag("sem_upload_fab")
-            )
+            if (isAdmin || currentUser?.role == UserRole.CR) {
+                ExtendedFloatingActionButton(
+                    onClick = onUploadClick,
+                    containerColor = EmeraldAccent,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Default.CloudUpload, contentDescription = null) },
+                    text = { Text("Pakia Nyenzo", fontWeight = FontWeight.Bold) },
+                    modifier = Modifier.testTag("sem_upload_fab")
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             item {
                 Row(
@@ -941,7 +938,7 @@ fun SemesterCoursesView(
                             ) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     ResourceStatBadge(Icons.Default.PlayCircle, "$videoCount Video", RoseAccent)
-                                    ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", Color(0xFF8B5CF6))
+                                    ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", IndigoAccent)
                                     ResourceStatBadge(Icons.Default.Description, "$docCount Nothi", EmeraldAccent)
                                     if (restrictedCount > 0) {
                                         ResourceStatBadge(Icons.Default.Lock, "$restrictedCount Siri", AmberGold)
@@ -961,7 +958,7 @@ fun SemesterCoursesView(
             }
 
             item {
-                Spacer(modifier = Modifier.height(70.dp))
+                Spacer(modifier = Modifier.height(56.dp))
             }
         }
     }
@@ -970,7 +967,6 @@ fun SemesterCoursesView(
 /* =========================================================================================
  * LEVEL 4: ACCESS-CONTROLLED CONTENT VIEW (Students vs Admins)
  * ========================================================================================= */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccessControlledCourseContentView(
     yearNumber: Int,
@@ -985,6 +981,7 @@ fun AccessControlledCourseContentView(
     onAccessRestrictedItem: (MaterialItem) -> Unit,
     onDownloadMaterial: (String) -> Unit = {},
     onRemoveDownloadedMaterial: (String) -> Unit = {},
+    onSaveToPhone: (MaterialItem) -> Unit = {},
     onPrepareMaterialFile: (MaterialItem, (Result<java.io.File>) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1037,11 +1034,25 @@ fun AccessControlledCourseContentView(
         matchesType && matchesQuery
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Compact course title bar (no nested Scaffold/TopAppBar)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(38.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Rudi Nyuma")
+                    }
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "${course.code}: ${course.name}",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -1049,143 +1060,63 @@ fun AccessControlledCourseContentView(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Mwaka wa $yearNumber • $semesterId • Mhadhiri: ${course.lecturer}",
-                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
-                            maxLines = 1
+                            text = "Mwaka $yearNumber • $semesterId • ${course.lecturer}",
+                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Rudi Nyuma")
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceLight)
-            )
-        },
-        floatingActionButton = {
-            if (canUpload) {
-                ExtendedFloatingActionButton(
-                    onClick = onUpload,
-                    containerColor = EmeraldAccent,
-                    contentColor = Color.White,
-                    icon = { Icon(Icons.Default.Upload, contentDescription = null) },
-                    text = { Text("Pakia Nyenzo ya Somo", fontWeight = FontWeight.Bold) }
-                )
-            }
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                // Access Control Mode Banner
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isAdmin) IndigoContainer else SurfaceVariantLight
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (isAdmin) Icons.Default.VerifiedUser else Icons.Default.Shield,
-                            contentDescription = null,
-                            tint = if (isAdmin) IndigoPrimary else EmeraldAccent,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = when {
-                                    currentUser?.role == UserRole.SUPER_ADMIN -> "Hali ya Usimamizi: Super Admin"
-                                    isAdmin -> "Hali ya Usimamizi: Admin / Co-Admin"
-                                    currentUser?.role == UserRole.CR -> "Hali ya Ufikiaji: Class Representative (CR)"
-                                    else -> "Hali ya Ufikiaji: Mwanafunzi Rasmi"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isAdmin) IndigoPrimary else TextPrimaryDark
-                                )
-                            )
-                            Text(
-                                text = if (canUpload)
-                                    "Unaweza kupakia video, sauti, picha na nyaraka kutoka simuni au mtandaoni kwenye somo hili."
-                                else
-                                    "Unaweza kupakua video, sauti, picha na nothi za umma kwa matumizi ya offline.",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                            )
+                    if (canUpload) {
+                        Button(
+                            onClick = onUpload,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("open_full_upload_form_btn")
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Pakia", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
 
-            if (canUpload) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                        shape = RoundedCornerShape(16.dp),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            // Single compact role & offline download hint strip
+            item {
+                Surface(
+                    color = if (isAdmin) IndigoContainer else SurfaceVariantLight,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upload_and_samples_card")
+                ) {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("upload_and_samples_card")
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(CircleShape)
-                                            .background(EmeraldContainer),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CloudUpload,
-                                            contentDescription = null,
-                                            tint = EmeraldAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column {
-                                        Text(
-                                            text = "Pakia Nyenzo Mpya (${course.code})",
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                        Text(
-                                            text = "Chagua Video, Sauti, Picha, PDF au Nothi kutoka kwenye simu yako au URL:",
-                                            style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark, fontSize = 11.sp)
-                                        )
-                                    }
-                                }
-
-                                Button(
-                                    onClick = onUpload,
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
-                                    shape = RoundedCornerShape(10.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("open_full_upload_form_btn")
-                                ) {
-                                    Icon(Icons.Default.AddCircle, contentDescription = null, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Pakia Sasa", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
+                        Icon(
+                            imageVector = if (isAdmin) Icons.Default.VerifiedUser else Icons.Default.DownloadForOffline,
+                            contentDescription = null,
+                            tint = if (isAdmin) IndigoPrimary else EmeraldAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                currentUser?.role == UserRole.SUPER_ADMIN -> "Super Admin • Pakia au dhibiti nyenzo za somo hili"
+                                isAdmin -> "Admin / Co-Admin • Pakia au futa nyenzo za somo hili"
+                                currentUser?.role == UserRole.CR -> "Class Rep • Unaweza kupakia nyenzo mpya"
+                                else -> "Mwanafunzi • Tumia 'Simuni' kuhifadhi video/nothi kwenye Downloads"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isAdmin) IndigoPrimary else TextPrimaryDark
+                            ),
+                            maxLines = 2
+                        )
                     }
                 }
             }
@@ -1317,14 +1248,15 @@ fun AccessControlledCourseContentView(
                             onPlayVideo = { playingVideoMaterial = it },
                             onOpenDocument = { viewingDocumentMaterial = it },
                             onDownload = { onDownloadMaterial(material.id) },
-                            onDeleteDownload = { onRemoveDownloadedMaterial(material.id) }
+                            onDeleteDownload = { onRemoveDownloadedMaterial(material.id) },
+                            onSaveToPhone = { onSaveToPhone(it) }
                         )
                     }
                 }
             }
 
             item {
-                Spacer(modifier = Modifier.height(70.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -1338,6 +1270,7 @@ fun AccessControlledCourseContentView(
             onDismiss = { playingVideoMaterial = null },
             onToggleBookmark = { onToggleBookmark(it) },
             onDownload = { onDownloadMaterial(it) },
+            onSaveToPhone = { onSaveToPhone(it) },
             userEmail = currentUser?.email.orEmpty(),
             localReadableFile = preparedLocalFile
         )
@@ -1352,6 +1285,7 @@ fun AccessControlledCourseContentView(
             onDismiss = { viewingDocumentMaterial = null },
             onDownload = { onDownloadMaterial(it.id) },
             onToggleBookmark = { onToggleBookmark(it) },
+            onSaveToPhone = { onSaveToPhone(it) },
             localReadableFile = preparedLocalFile,
             isPreparingFile = isPreparingFile,
             onPrepareAndOpenExternal = { mat ->

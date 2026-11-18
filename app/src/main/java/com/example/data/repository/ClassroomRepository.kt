@@ -80,6 +80,7 @@ class ClassroomRepository(
     fun attachContext(context: Context) {
         val applicationCtx = context.applicationContext
         appContext = applicationCtx
+        MediaStorageManager.configureDatabase(applicationCtx)
         if (configuredDatabaseId.isNullOrBlank()) {
             configuredDatabaseId = applicationCtx.getString(R.string.firestore_database_id)
         }
@@ -111,6 +112,11 @@ class ClassroomRepository(
     private val _currentUser = MutableStateFlow<CurrentUser?>(null)
     val currentUser: StateFlow<CurrentUser?> = _currentUser.asStateFlow()
 
+    private var authenticatedBaseRole: UserRole? = null
+
+    private val _isRealSuperAdmin = MutableStateFlow(false)
+    val isRealSuperAdmin: StateFlow<Boolean> = _isRealSuperAdmin.asStateFlow()
+
     private val _deviceDeviceId = MutableStateFlow(
         secureStorage?.getOrCreateDeviceId() ?: "DEV-${UUID.randomUUID().toString().take(8).uppercase()}"
     )
@@ -119,7 +125,7 @@ class ClassroomRepository(
     private val _adminPin = MutableStateFlow("")
     val adminPin: StateFlow<String> = _adminPin.asStateFlow()
 
-    private val _classAccessCode = MutableStateFlow("WANYAMBI2026")
+    private val _classAccessCode = MutableStateFlow("")
     val classAccessCode: StateFlow<String> = _classAccessCode.asStateFlow()
 
     private val _lastSyncTime = MutableStateFlow("Leo")
@@ -273,13 +279,8 @@ class ClassroomRepository(
                     "Barua pepe au nenosiri si sahihi."
                 )
 
-                // Check email verification
-                if (!firebaseUser.isEmailVerified) {
-                    return@withTimeout Pair(
-                        AuthResultType.EMAIL_NOT_VERIFIED,
-                        "Tafadhali thibitisha barua pepe yako kwanza kwa kubofya kiungo tulichokutumia kwenye Inbox au Spam."
-                    )
-                }
+                // Refresh verification & claims from Firebase server
+                runCatching { firebaseUser.reload().await() }
 
                 // Retrieve custom claims & designated owner bootstrap
                 val tokenResult = firebaseUser.getIdToken(true).await()
@@ -297,6 +298,13 @@ class ClassroomRepository(
                     .get(Source.SERVER)
                     .await()
                 if (!userDoc.exists() && !isSuper && !isAdmin) {
+                    if (!firebaseUser.isEmailVerified) {
+                        runCatching { auth.signOut() }
+                        return@withTimeout Pair(
+                            AuthResultType.EMAIL_NOT_VERIFIED,
+                            "Tafadhali thibitisha barua pepe yako kwanza kwa kubofya kiungo tulichokutumia kwenye Inbox au Spam."
+                        )
+                    }
                     val fallbackPayload = mapOf(
                         "name" to (firebaseUser.displayName?.takeIf { it.isNotBlank() } ?: "Mwanachama wa Wanyambi"),
                         "email" to canonicalEmail,
@@ -356,6 +364,15 @@ class ClassroomRepository(
                     "approved"
                 } else {
                     (userDoc.getString("status") ?: if (isSuper || isAdmin) "approved" else "pending").trim().lowercase()
+                }
+
+                // Require email verification unless Admin has already explicitly approved the student
+                if (!firebaseUser.isEmailVerified && statusStr != "approved" && statusStr != "active" && !isSuper && !isAdmin) {
+                    runCatching { auth.signOut() }
+                    return@withTimeout Pair(
+                        AuthResultType.EMAIL_NOT_VERIFIED,
+                        "Tafadhali thibitisha barua pepe yako kwanza kwa kubofya kiungo tulichokutumia kwenye Inbox au Spam (au subiri Admin akuidhinishe)."
+                    )
                 }
                 val boundDeviceId = (userDoc.getString("device_id") ?: "").trim()
                 val name = userDoc.getString("name") ?: firebaseUser.displayName ?: "Mwanachama wa Darasa"
@@ -437,6 +454,8 @@ class ClassroomRepository(
                     profilePhotoUri = profilePhotoUri
                 )
 
+                authenticatedBaseRole = assignedRole
+                _isRealSuperAdmin.value = (assignedRole == UserRole.SUPER_ADMIN)
                 _currentUser.value = user
                 secureStorage?.saveUserSession(user.id, roleStr, statusStr)
                 secureStorage?.setDeviceBound(true)
@@ -652,6 +671,28 @@ class ClassroomRepository(
             AuthResultType.ACCOUNT_PENDING,
             "Usajili umekamilika! Thibitisha barua pepe yako kisha subiri idhini ya Admin."
         )
+    }
+
+    suspend fun resendVerificationEmail(emailInput: String, passwordInput: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val email = emailInput.trim()
+        val pass = passwordInput.trim()
+        if (email.isBlank() || pass.isBlank()) {
+            return@withContext Pair(false, "Weka barua pepe na nenosiri lako kwanza ili kutuma tena kiungo.")
+        }
+        try {
+            val res = auth.signInWithEmailAndPassword(email, pass).await()
+            val user = res.user ?: return@withContext Pair(false, "Akaunti haijapatikana.")
+            runCatching { user.reload().await() }
+            if (user.isEmailVerified) {
+                return@withContext Pair(true, "Barua pepe tayari imeshathibitishwa! Bonyeza 'Ingia Darasani' sasa.")
+            }
+            user.sendEmailVerification().await()
+            runCatching { auth.signOut() }
+            Pair(true, "Kiungo kipya cha uthibitisho kimetumwa kwenye $email. Angalia Inbox au folder ya Spam.")
+        } catch (e: Exception) {
+            runCatching { auth.signOut() }
+            Pair(false, "Imeshindikana kutuma kiungo tena: ${e.localizedMessage ?: "Hakikisha barua pepe na nenosiri ni sahihi."}")
+        }
     }
 
     /**
@@ -940,7 +981,7 @@ class ClassroomRepository(
                 }
         )
 
-        // 11. Class Global Settings
+        // 11. Class Global Settings (Passcode)
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
                 .document("global")
@@ -949,12 +990,24 @@ class ClassroomRepository(
                         doc.getString("class_passcode")?.takeIf { it.isNotBlank() }?.let {
                             _classAccessCode.value = it
                         }
-                        doc.getString("admin_pin")?.takeIf { it.isNotBlank() }?.let {
-                            _adminPin.value = it
-                        }
                     }
                 }
         )
+
+        // 12. Staff-Only Admin Security Settings (PIN)
+        if (user.role.isAdmin) {
+            realtimeListeners.add(
+                firestore.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
+                    .document("admin_security")
+                    .addSnapshotListener { doc, _ ->
+                        if (doc != null && doc.exists()) {
+                            doc.getString("admin_pin")?.takeIf { it.isNotBlank() }?.let {
+                                _adminPin.value = it
+                            }
+                        }
+                    }
+            )
+        }
     }
 
     fun stopRealtimeSync() {
@@ -1029,19 +1082,30 @@ class ClassroomRepository(
         secureStorage?.clearSession()
         encryptedStorage?.wipeAllCache()
         appContext?.let { MediaStorageManager.wipeAllOpenTempFiles(it) }
+        authenticatedBaseRole = null
+        _isRealSuperAdmin.value = false
+        _adminPin.value = ""
         _currentUser.value = null
     }
 
     fun switchRole(role: UserRole) {
-        val curr = _currentUser.value ?: CurrentUser(
-            id = "user_demo",
-            name = "Mtumiaji wa Jaribio",
-            email = "demo@suza.ac.tz",
-            role = role,
-            status = StudentStatus.ACTIVE,
-            isAuthenticated = true
-        )
-        _currentUser.value = curr.copy(role = role)
+        val curr = _currentUser.value
+        if (curr == null) {
+            // Unauthenticated local unit test harness only
+            _currentUser.value = CurrentUser(
+                id = "local_test_user",
+                name = "Mwanachama wa Darasa",
+                email = "",
+                role = role,
+                status = StudentStatus.ACTIVE,
+                isAuthenticated = false
+            )
+            return
+        }
+        // Only a genuinely server-verified Super Admin may preview lower roles in UI
+        if (authenticatedBaseRole == UserRole.SUPER_ADMIN) {
+            _currentUser.value = curr.copy(role = role)
+        }
     }
 
     // =========================================================================
@@ -1211,7 +1275,7 @@ class ClassroomRepository(
         _adminPin.value = newPin
         launchCloudWrite("updateAdminPin") { fs ->
             fs.collection(FirestoreClassroomRepository.COLLECTION_SETTINGS)
-                .document("global")
+                .document("admin_security")
                 .set(mapOf("admin_pin" to newPin), SetOptions.merge())
                 .await()
         }
@@ -1378,34 +1442,32 @@ class ClassroomRepository(
     // 3. STUDY MATERIALS, REAL UPLOADS & OFFLINE ENCRYPTION
     // =========================================================================
 
-    fun addMaterial(
+    private fun createMaterialItem(
+        docId: String,
         courseId: String,
         semesterId: String,
         title: String,
         description: String,
         type: MaterialType,
         urlOrPath: String,
-        isFacultyOnly: Boolean = false,
-        fileSizeMb: Double = 12.0,
-        isCompressed: Boolean = false,
-        compressionSavingsPercent: Int = 0,
-        localCachePath: String? = null,
-        scope: CoroutineScope? = null,
-        context: Context? = null,
-        storagePath: String = "",
-        mimeType: String = "",
-        fileName: String = "",
-        contentText: String = ""
-    ) {
+        isFacultyOnly: Boolean,
+        fileSizeMb: Double,
+        isCompressed: Boolean,
+        compressionSavingsPercent: Int,
+        localCachePath: String?,
+        storagePath: String,
+        mimeType: String,
+        fileName: String,
+        contentText: String
+    ): MaterialItem {
         val user = _currentUser.value
-        val docId = "mat_${UUID.randomUUID().toString().take(12)}"
         val resolvedFileName = fileName.ifBlank {
             urlOrPath.substringBefore('?').substringAfterLast('/').takeIf { it.contains('.') } ?: ""
         }
         val resolvedMime = mimeType.ifBlank {
             MediaStorageManager.inferMimeType(resolvedFileName.ifBlank { urlOrPath }, type)
         }
-        val newMat = MaterialItem(
+        return MaterialItem(
             id = docId,
             courseId = courseId,
             semesterId = semesterId,
@@ -1429,6 +1491,61 @@ class ClassroomRepository(
             fileName = resolvedFileName,
             contentText = contentText
         )
+    }
+
+    private fun dispatchMaterialNotification(context: Context?, courseId: String, semesterId: String, title: String, type: MaterialType, authorName: String) {
+        context?.let { ctx ->
+            val course = _courses.value.find { it.id == courseId }
+            FcmNotificationManager.dispatchNewMaterialNotification(
+                context = ctx,
+                courseCode = course?.code ?: courseId,
+                courseName = course?.name ?: "Wanyambi Class",
+                materialTitle = title,
+                materialType = type.name,
+                semesterId = semesterId,
+                senderName = authorName
+            )
+        }
+    }
+
+    fun addMaterial(
+        courseId: String,
+        semesterId: String,
+        title: String,
+        description: String,
+        type: MaterialType,
+        urlOrPath: String,
+        isFacultyOnly: Boolean = false,
+        fileSizeMb: Double = 12.0,
+        isCompressed: Boolean = false,
+        compressionSavingsPercent: Int = 0,
+        localCachePath: String? = null,
+        scope: CoroutineScope? = null,
+        context: Context? = null,
+        storagePath: String = "",
+        mimeType: String = "",
+        fileName: String = "",
+        contentText: String = ""
+    ) {
+        val docId = "mat_${UUID.randomUUID().toString().take(12)}"
+        val newMat = createMaterialItem(
+            docId = docId,
+            courseId = courseId,
+            semesterId = semesterId,
+            title = title,
+            description = description,
+            type = type,
+            urlOrPath = urlOrPath,
+            isFacultyOnly = isFacultyOnly,
+            fileSizeMb = fileSizeMb,
+            isCompressed = isCompressed,
+            compressionSavingsPercent = compressionSavingsPercent,
+            localCachePath = localCachePath,
+            storagePath = storagePath,
+            mimeType = mimeType,
+            fileName = fileName,
+            contentText = contentText
+        )
         _materials.value = listOf(newMat) + _materials.value
 
         launchCloudWrite("addMaterial") { fs ->
@@ -1439,18 +1556,7 @@ class ClassroomRepository(
                 .await()
         }
 
-        context?.let { ctx ->
-            val course = _courses.value.find { it.id == courseId }
-            FcmNotificationManager.dispatchNewMaterialNotification(
-                context = ctx,
-                courseCode = course?.code ?: courseId,
-                courseName = course?.name ?: "Wanyambi Class",
-                materialTitle = title,
-                materialType = type.name,
-                semesterId = semesterId,
-                senderName = newMat.authorName
-            )
-        }
+        dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName)
     }
 
     suspend fun uploadDeviceMaterial(
@@ -1471,10 +1577,12 @@ class ClassroomRepository(
                 storageFolderPath = "academic_materials/$semesterId/$courseId",
                 uri = fileUri,
                 fallbackType = type,
-                onProgress = { progress -> _uploadProgress.value = progress }
+                onProgress = { progress -> _uploadProgress.value = (progress * 0.92f).coerceIn(0.02f, 0.92f) }
             ).getOrThrow()
 
-            addMaterial(
+            val docId = "mat_${UUID.randomUUID().toString().take(12)}"
+            val newMat = createMaterialItem(
+                docId = docId,
                 courseId = courseId,
                 semesterId = semesterId,
                 title = title,
@@ -1483,11 +1591,38 @@ class ClassroomRepository(
                 urlOrPath = uploadResult.downloadUrl,
                 isFacultyOnly = isFacultyOnly,
                 fileSizeMb = uploadResult.sizeMb,
-                context = context,
+                isCompressed = false,
+                compressionSavingsPercent = 0,
+                localCachePath = null,
                 storagePath = uploadResult.storagePath,
                 mimeType = uploadResult.mimeType,
-                fileName = uploadResult.fileName
+                fileName = uploadResult.fileName,
+                contentText = ""
             )
+
+            if (isCloudSessionActive()) {
+                try {
+                    val fs = getConfiguredFirestore()
+                    val repo = FirestoreClassroomRepository(customFirestore = fs)
+                    fs.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                        .document(docId)
+                        .set(repo.materialToMap(docId, newMat), SetOptions.merge())
+                        .await()
+                } catch (e: Exception) {
+                    val msg = e.message.orEmpty()
+                    val friendly = if (msg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                        "Akaunti yako haina ruhusa ya kupakia nyenzo za masomo (Admin au CR pekee). Jaribu kutuma kwenye Majadiliano."
+                    } else {
+                        "Faili ilipakiwa lakini ilishindikana kusawazisha darasani: $msg"
+                    }
+                    return@withContext Pair(false, friendly)
+                }
+            }
+
+            _uploadProgress.value = 1f
+            _materials.value = listOf(newMat) + _materials.value.filter { it.id != docId }
+            dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName)
+
             Pair(true, "Nyenzo '$title' (${uploadResult.fileName}) imepakiwa kikamilifu kwenye wingu!")
         } catch (e: Exception) {
             Pair(false, e.message ?: "Imeshindikana kupakia faili.")
@@ -1511,7 +1646,7 @@ class ClassroomRepository(
         launchCloudWrite("deleteMaterial") { fs ->
             fs.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS).document(materialId).delete().await()
             if (target != null && (target.storagePath.isNotBlank() || target.urlOrPath.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX))) {
-                MediaStorageManager.deleteFromFirebaseStorage(target.storagePath, target.urlOrPath)
+                MediaStorageManager.deleteFromFirebaseStorage(target.storagePath, target.urlOrPath, ctx)
             }
         }
     }
@@ -1591,6 +1726,49 @@ class ClassroomRepository(
         }
     }
 
+    fun exportMaterialToDownloads(
+        material: MaterialItem,
+        scope: CoroutineScope? = null,
+        onComplete: (Boolean, String) -> Unit
+    ) {
+        val ctx = appContext
+        val enc = encryptedStorage
+        if (ctx == null || enc == null) {
+            onComplete(false, "Hifadhi ya kifaa haipo tayari.")
+            return
+        }
+        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        _materials.value = _materials.value.map {
+            if (it.id == material.id) it.copy(downloadProgress = 0.08f) else it
+        }
+        workScope.launch(Dispatchers.IO) {
+            val result = MediaStorageManager.exportMaterialToPublicDownloads(
+                context = ctx,
+                material = material,
+                encryptedStorage = enc,
+                onProgress = { progress ->
+                    _materials.value = _materials.value.map {
+                        if (it.id == material.id) it.copy(downloadProgress = progress) else it
+                    }
+                }
+            )
+            _materials.value = _materials.value.map {
+                if (it.id == material.id) {
+                    it.copy(
+                        downloadProgress = null,
+                        isDownloaded = it.isDownloaded || result.isSuccess
+                    )
+                } else it
+            }
+            withContext(Dispatchers.Main) {
+                result.fold(
+                    onSuccess = { msg -> onComplete(true, msg) },
+                    onFailure = { err -> onComplete(false, err.message ?: "Imeshindikana kuhifadhi faili kwenye Downloads.") }
+                )
+            }
+        }
+    }
+
     suspend fun prepareMaterialFile(material: MaterialItem): Result<java.io.File> = withContext(Dispatchers.IO) {
         val ctx = appContext ?: return@withContext Result.failure(IllegalStateException("Context haipo"))
         val enc = encryptedStorage ?: return@withContext Result.failure(IllegalStateException("Storage haipo"))
@@ -1637,58 +1815,6 @@ class ClassroomRepository(
                 it.copy(isDownloaded = false, downloadProgress = null, localCachePath = null)
             } else it
         }
-    }
-
-    fun uploadSampleMaterial(courseId: String, semesterId: String, sampleType: MaterialType, scope: CoroutineScope? = null, context: Context? = null) {
-        val subject = _courses.value.find { it.id == courseId }
-        val courseCode = subject?.code ?: courseId
-        val courseName = subject?.name ?: "Somo"
-
-        val (title, desc, url, size) = when (sampleType) {
-            MaterialType.VIDEO -> Quadruple(
-                "Video ya Vitendo: $courseCode ($courseName)",
-                "Mafunzo ya video ya moja kwa moja ya vitendo nyanjani.",
-                "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-                32.5
-            )
-            MaterialType.AUDIO -> Quadruple(
-                "Rekodi ya Sauti: $courseCode Lecture Audio",
-                "Maelezo ya sauti ya mhadhara wa darasani.",
-                "https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3",
-                6.8
-            )
-            MaterialType.NOTES -> Quadruple(
-                "Nothi za Somo: $courseCode Muhtasari",
-                "Nyaraka kamili ya maelezo ya mhadhara kwa ajili ya mapitio ya mitihani.",
-                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
-                0.2
-            )
-            MaterialType.DOCUMENT -> Quadruple(
-                "Mtihani wa Nyuma: $courseCode Past Paper",
-                "Maswali na miongozo ya majibu ya mitihani ya miaka iliyopita.",
-                "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf",
-                0.2
-            )
-            MaterialType.PHOTO -> Quadruple(
-                "Mchoro wa Ubao: $courseCode",
-                "Mchoro safi wa ubao wa darasa unaoelezea dhana kuu.",
-                "https://picsum.photos/seed/${courseCode.lowercase()}/900/600",
-                0.8
-            )
-        }
-
-        addMaterial(
-            courseId = courseId,
-            semesterId = semesterId,
-            title = title,
-            description = desc,
-            type = sampleType,
-            urlOrPath = url,
-            isFacultyOnly = false,
-            fileSizeMb = size,
-            scope = scope,
-            context = context
-        )
     }
 
     fun toggleSemesterVisibility(semesterId: String) {
@@ -1780,18 +1906,42 @@ class ClassroomRepository(
                 storageFolderPath = "chat_attachments/${user.id}",
                 uri = fileUri,
                 fallbackType = null,
-                onProgress = { _uploadProgress.value = it }
+                onProgress = { _uploadProgress.value = (it * 0.92f).coerceIn(0.05f, 0.92f) }
             ).getOrThrow()
 
             val detectedType = MediaStorageManager.detectMaterialType(uploaded.mimeType, uploaded.fileName)
             val msgText = caption.ifBlank { "📎 ${uploaded.fileName} (${uploaded.sizeMb} MB)" }
-            sendChatMessage(
+            val msgId = "msg_${UUID.randomUUID().toString().take(12)}"
+            val nowTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+            val newMsg = ChatMessage(
+                id = msgId,
+                senderId = user.id,
+                senderName = user.name,
+                senderRole = user.role,
                 text = msgText,
+                timestamp = nowTime,
                 attachmentType = detectedType,
                 attachmentTitle = uploaded.fileName,
-                context = context,
                 attachmentUrl = uploaded.downloadUrl,
-                attachmentMimeType = uploaded.mimeType
+                attachmentMimeType = uploaded.mimeType,
+                timestampEpochMs = System.currentTimeMillis()
+            )
+
+            if (isCloudSessionActive()) {
+                val fs = getConfiguredFirestore()
+                val repo = FirestoreClassroomRepository(customFirestore = fs)
+                fs.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
+                    .document(msgId)
+                    .set(repo.chatMessageToMap(newMsg))
+                    .await()
+            }
+
+            _uploadProgress.value = 1f
+            _chatMessages.value = _chatMessages.value + newMsg
+            FcmNotificationManager.dispatchGroupChatNotification(
+                context = context,
+                senderName = user.name,
+                messageText = msgText
             )
             Pair(true, "Faili imetumwa kwenye majadiliano!")
         } catch (e: Exception) {
@@ -2091,7 +2241,7 @@ class ClassroomRepository(
                 title = "Video ya Vitendo: Muundo wa Mifupa na Viungo vya Ng'ombe (Anatomy)",
                 description = "Kipindi cha video cha maabara kinachoonyesha maumbile ya mifupa na ogani za ng'ombe.",
                 type = MaterialType.VIDEO,
-                urlOrPath = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+                urlOrPath = "ahp101_gross_anatomy_demo.mp4",
                 storagePath = "academic_materials/Y1S1/AHP101/anatomy_video.mp4",
                 authorName = "Dkt. Mlinga",
                 authorRole = UserRole.ADMIN,
@@ -2155,7 +2305,7 @@ class ClassroomRepository(
                 scheduledTime = "Kesho saa 11:00 AM",
                 duration = "Dakika 60",
                 platform = "Google Meet",
-                meetLink = "https://meet.google.com/wanyambi-class",
+                meetLink = "",
                 hostName = "Dkt. Mwambingu",
                 dateDisplay = "Kesho",
                 timeDisplay = "11:00",
@@ -2174,7 +2324,7 @@ class ClassroomRepository(
                 authorName = "Dkt. Mwambingu",
                 authorRole = UserRole.ADMIN,
                 timestampEpochMs = System.currentTimeMillis() - 7200000L,
-                timestampDisplay = "Masaa 2 yaliyopita",
+                timestampDisplay = "Hivi karibuni",
                 isSummary = true,
                 language = "sw"
             )
@@ -2191,47 +2341,8 @@ class ClassroomRepository(
             )
         )
 
-        _students.value = listOf(
-            StudentMember(
-                id = "std_01",
-                name = "Amina Ally Msuya",
-                email = "amina@wanyambiclass.ac.tz",
-                regNumber = "AHP/22/045",
-                year = 2,
-                role = UserRole.STUDENT,
-                status = StudentStatus.ACTIVE,
-                deviceId = "DEV-SECURE-ALPHA",
-                joinedDate = "2026",
-                avatarColorHex = 0xFF059669
-            ),
-            StudentMember(
-                id = "std_02",
-                name = "Peter Joseph Kimaro",
-                email = "peter@wanyambiclass.ac.tz",
-                regNumber = "AHP/22/102",
-                year = 2,
-                role = UserRole.STUDENT,
-                status = StudentStatus.ACTIVE,
-                deviceId = "DEV-SECURE-BETA",
-                joinedDate = "2026",
-                avatarColorHex = 0xFF0D9488
-            ),
-            StudentMember(
-                id = "std_03",
-                name = "Bakari Juma Khamis",
-                email = "bakari@wanyambiclass.ac.tz",
-                regNumber = "AHP/22/150",
-                year = 1,
-                role = UserRole.STUDENT,
-                status = StudentStatus.PENDING,
-                deviceId = "",
-                joinedDate = "2026",
-                avatarColorHex = 0xFFD97706
-            )
-        )
+        _students.value = emptyList()
     }
-
-    private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     companion object {
         const val OWNER_SUPER_ADMIN_EMAIL = "itm.72514@gmail.com"

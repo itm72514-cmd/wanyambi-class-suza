@@ -66,6 +66,7 @@ fun AuthScreen(
     // UI Feedback State
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
+    var showResendVerification by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var showForgotPasswordDialog by remember { mutableStateOf(false) }
     var forgotPasswordEmail by remember { mutableStateOf("") }
@@ -139,16 +140,16 @@ fun AuthScreen(
                 .fillMaxSize()
                 .imePadding()
                 .verticalScroll(scrollState)
-                .padding(20.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // App Brand Logo & Program Identity
             Box(
                 modifier = Modifier
-                    .size(76.dp)
+                    .size(64.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.linearGradient(
@@ -275,18 +276,49 @@ fun AuthScreen(
                         .fillMaxWidth()
                         .padding(bottom = 14.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = err,
-                            color = RoseAccent,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = err,
+                                color = RoseAccent,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        if (showResendVerification && selectedTab == 0) {
+                            TextButton(
+                                onClick = {
+                                    if (!isLoading) {
+                                        isLoading = true
+                                        viewModel.resendVerificationEmail(loginEmail.trim(), loginPassword.trim()) { ok, msg ->
+                                            isLoading = false
+                                            if (ok) {
+                                                errorMessage = null
+                                                showResendVerification = false
+                                                infoMessage = msg
+                                            } else {
+                                                errorMessage = msg
+                                            }
+                                        }
+                                    }
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Default.MarkEmailRead, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Tuma Tena Kiungo Kwenye Email (Resend)",
+                                    color = IndigoPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -399,12 +431,16 @@ fun AuthScreen(
                                         isLoading = true
                                         errorMessage = null
                                         infoMessage = null
+                                        showResendVerification = false
                                         viewModel.loginWithFirebase(loginEmail.trim(), loginPassword.trim()) { result, msg ->
                                             isLoading = false
                                             when (result) {
                                                 AuthResultType.SUCCESS -> errorMessage = null
                                                 AuthResultType.ACCOUNT_PENDING -> infoMessage = msg
-                                                AuthResultType.EMAIL_NOT_VERIFIED,
+                                                AuthResultType.EMAIL_NOT_VERIFIED -> {
+                                                    showResendVerification = true
+                                                    errorMessage = msg
+                                                }
                                                 AuthResultType.DEVICE_NOT_ALLOWED,
                                                 AuthResultType.ACCOUNT_BLOCKED,
                                                 AuthResultType.FAILED -> errorMessage = msg
@@ -454,6 +490,7 @@ fun AuthScreen(
                                 isLoading = true
                                 errorMessage = null
                                 infoMessage = null
+                                showResendVerification = false
 
                                 viewModel.loginWithFirebase(email, pass) { result, msg ->
                                     isLoading = false
@@ -464,7 +501,10 @@ fun AuthScreen(
                                         AuthResultType.ACCOUNT_PENDING -> {
                                             infoMessage = msg
                                         }
-                                        AuthResultType.EMAIL_NOT_VERIFIED,
+                                        AuthResultType.EMAIL_NOT_VERIFIED -> {
+                                            showResendVerification = true
+                                            errorMessage = msg
+                                        }
                                         AuthResultType.DEVICE_NOT_ALLOWED,
                                         AuthResultType.ACCOUNT_BLOCKED,
                                         AuthResultType.FAILED -> {
@@ -847,7 +887,7 @@ fun AuthScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(8.dp))
         }
     }
 

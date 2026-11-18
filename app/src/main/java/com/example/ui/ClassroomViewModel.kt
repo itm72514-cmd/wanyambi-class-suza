@@ -186,6 +186,18 @@ class ClassroomViewModel(
         }
     }
 
+    fun resendVerificationEmail(
+        email: String,
+        passwordInput: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (ok, msg) = repository.resendVerificationEmail(email, passwordInput)
+            showNotification(msg, !ok)
+            onResult(ok, msg)
+        }
+    }
+
     fun loginStudent(
         emailOrReg: String,
         personalPasswordInput: String,
@@ -342,6 +354,8 @@ class ClassroomViewModel(
         showNotification("Umetoka kwenye mfumo wa darasa.", false)
     }
 
+    val isRealSuperAdmin: StateFlow<Boolean> = repository.isRealSuperAdmin
+
     fun switchRole(role: UserRole) {
         repository.switchRole(role)
         showNotification("Mtazamo umebadilika kuwa: ${role.name}", false)
@@ -432,14 +446,16 @@ class ClassroomViewModel(
         }
     }
 
+    fun saveMaterialToPhoneDownloads(material: MaterialItem) {
+        showNotification("Inahifadhi '${material.title}' kwenye Downloads/WanyambiClass...", false)
+        repository.exportMaterialToDownloads(material, viewModelScope) { success, msg ->
+            showNotification(msg, !success)
+        }
+    }
+
     fun removeDownloadedMaterial(materialId: String) {
         repository.removeDownloadedMaterial(materialId, viewModelScope)
         showNotification("Nyenzo imeondolewa kwenye kumbukumbu ya ndani ya simu.", false)
-    }
-
-    fun uploadSampleMaterial(courseId: String, semesterId: String, sampleType: MaterialType, context: Context? = null) {
-        repository.uploadSampleMaterial(courseId, semesterId, sampleType, viewModelScope, context)
-        showNotification("Nyenzo ya mfano ya ${sampleType.name} imepakiwa kikamilifu kwenye somo!", false)
     }
 
     fun sendChatMessage(
@@ -481,48 +497,6 @@ class ClassroomViewModel(
     fun updateStudentProfile(updated: StudentProfile) {
         repository.updateStudentProfile(updated)
         showNotification("Wasifu wa mwanafunzi umehifadhiwa kikamilifu!", false)
-    }
-
-    fun sendTestPushNotification(context: Context, category: NotificationCategory = NotificationCategory.NEW_MATERIAL) {
-        when (category) {
-            NotificationCategory.NEW_MATERIAL -> {
-                FcmNotificationManager.dispatchNewMaterialNotification(
-                    context = context,
-                    courseCode = "CS 204",
-                    courseName = "Mobile Application Development",
-                    materialTitle = "Mwongozo wa Jetpack Compose & FCM",
-                    materialType = "VIDEO",
-                    semesterId = "Y2S2",
-                    senderName = "Mhadhiri wa CS"
-                )
-            }
-            NotificationCategory.UPCOMING_MEETING -> {
-                FcmNotificationManager.dispatchUpcomingMeetingNotification(
-                    context = context,
-                    meetingTitle = "Kipindi cha Maswali na Majibu (Q&A)",
-                    scheduledTime = "Leo saa 11:30 Jioni",
-                    hostName = "Peter Joseph (CR)",
-                    meetLink = "https://meet.google.com/suza-cs204-qa"
-                )
-            }
-            NotificationCategory.GROUP_CHAT -> {
-                FcmNotificationManager.dispatchGroupChatNotification(
-                    context = context,
-                    senderName = "Amina Ally (Student)",
-                    messageText = "Nani mwenye past paper ya mwaka jana ya Database? Tafadhali itume hapa kwenye kikundi!"
-                )
-            }
-            else -> {
-                FcmNotificationManager.dispatchAnnouncementNotification(
-                    context = context,
-                    title = "Uthibitisho wa Usajili wa Masomo",
-                    content = "Wanafunzi wote mnatakiwa kuhakiki usajili wenu wa masomo kabla ya Ijumaa.",
-                    isUrgent = false,
-                    author = "Idara ya CS - SUZA"
-                )
-            }
-        }
-        showNotification("Arifa ya jaribio ya FCM imetumwa!", false)
     }
 
     fun scheduleMeeting(
@@ -741,7 +715,7 @@ class ClassroomViewModel(
         lecturer: String,
         credits: Int,
         desc: String,
-        colorHex: Long = 0xFF4338CA
+        colorHex: Long = 0xFF0F5C58
     ) {
         repository.addCourseSubject(semesterId, code, name, lecturer, credits, desc, colorHex, viewModelScope)
         showNotification("Somo jipya $code limeongezwa kikamilifu kwenye $semesterId!", false)
@@ -768,10 +742,13 @@ class ClassroomViewModel(
     }
 
     fun verifyAdminPin(enteredPin: String): Boolean {
+        val role = currentUser.value?.role ?: return false
+        if (!role.isAdmin) return false
         val trimmed = enteredPin.trim()
         val currentPin = adminPin.value.trim()
-        // Super Admin role automatically bypasses, otherwise verify against configured admin PIN
-        if (currentUser.value?.role == UserRole.SUPER_ADMIN) return true
+        if (role == UserRole.SUPER_ADMIN) {
+            return currentPin.isEmpty() || trimmed == currentPin
+        }
         return currentPin.isNotEmpty() && trimmed == currentPin
     }
 
@@ -809,9 +786,7 @@ class ClassroomViewModel(
         val trimmed = enteredCode.trim().uppercase()
         val currentCode = classAccessCode.value.trim().uppercase()
 
-        // Validates against dynamically managed class access code or semester identifier
-        val isValid = (currentCode.isNotEmpty() && trimmed == currentCode) ||
-                trimmed == "SEM$semesterId".uppercase()
+        val isValid = currentCode.isNotEmpty() && trimmed == currentCode
 
         if (isValid) {
             _unlockedSemesters.value = _unlockedSemesters.value + semesterId

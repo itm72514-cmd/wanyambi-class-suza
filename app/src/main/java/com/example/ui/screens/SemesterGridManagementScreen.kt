@@ -34,6 +34,7 @@ import com.example.ui.theme.*
 fun SemesterGridManagementScreen(
     viewModel: ClassroomViewModel,
     onSemesterSelected: (semesterId: String) -> Unit = {},
+    showTopBar: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val semesters by viewModel.semesters.collectAsState()
@@ -58,54 +59,56 @@ fun SemesterGridManagementScreen(
     Scaffold(
         modifier = modifier.fillMaxSize(),
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(IndigoPrimary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.GridView, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+            if (showTopBar) {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(IndigoPrimary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.GridView, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Mihula 6 ya Masomo",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = if (isAdmin) "Usimamizi wa Kuonekana & Marekebisho" else "Mwonekano Rasmi wa Mihula",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Mihula 6 ya Masomo (Semesters Grid)",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = if (isAdmin) "Usimamizi wa Kuonekana & Marekebisho ya Admin" else "Mwonekano Rasmi wa Mihula ya Darasa",
-                                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceLight)
-            )
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceLight)
+                )
+            }
         }
     ) { padding ->
         LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 160.dp),
+            columns = GridCells.Adaptive(minSize = 158.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .background(BackgroundLight)
-                .padding(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(top = 10.dp, bottom = 40.dp)
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(top = 8.dp, bottom = 20.dp)
         ) {
             // Header summary item
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = if (isAdmin) AcademicNavy else IndigoContainer),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -142,19 +145,20 @@ fun SemesterGridManagementScreen(
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
                         Text(
                             text = if (isAdmin)
-                                "Kama Admin, unaweza kuwasha au kuzima uonekanaji (Toggle Visibility) wa muhula wowote, au kubofya 'Rekebisha' kubadili maelezo ya muhula."
+                                "Washa/zima uonekanaji au bofya 'Rekebisha' kubadili maelezo."
                             else
-                                "Mihula yote ya miaka mitatu iliyoidhinishwa na Admin inaonekana hapa chini kwa muundo wa gridi.",
+                                "Mihula yote 6 ya miaka mitatu iliyoidhinishwa.",
                             style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 11.sp,
                                 color = if (isAdmin) Color(0xFFCBD5E1) else TextSecondaryDark
                             )
                         )
 
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(modifier = Modifier.height(8.dp))
 
                         // Filter Chips
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -257,9 +261,9 @@ fun SemesterGridItemCard(
             ) {
                 Surface(
                     color = when (semester.yearNumber) {
-                        1 -> Color(0xFF4338CA)
-                        2 -> Color(0xFF059669)
-                        else -> Color(0xFFD97706)
+                        1 -> IndigoPrimary
+                        2 -> EmeraldAccent
+                        else -> AmberGold
                     },
                     shape = RoundedCornerShape(8.dp)
                 ) {

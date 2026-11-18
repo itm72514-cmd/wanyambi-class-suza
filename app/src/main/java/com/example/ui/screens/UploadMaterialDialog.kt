@@ -120,7 +120,7 @@ fun UploadMaterialDialog(
                         selected = selectedType == MaterialType.AUDIO,
                         onClick = { selectedType = MaterialType.AUDIO },
                         label = { Text("Sauti") },
-                        leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color(0xFF0D9488), modifier = Modifier.size(16.dp)) }
+                        leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = IndigoAccent, modifier = Modifier.size(16.dp)) }
                     )
                     FilterChip(
                         selected = selectedType == MaterialType.PHOTO,

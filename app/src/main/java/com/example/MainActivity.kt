@@ -19,8 +19,14 @@ import com.example.ui.theme.MyApplicationTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // FLAG_SECURE is disabled in the streaming emulator environment so the screen does not black out
+
+        // Block screenshots and screen recording in release APKs while keeping debug emulator visible
+        if (!BuildConfig.DEBUG) {
+            window.setFlags(
+                WindowManager.LayoutParams.FLAG_SECURE,
+                WindowManager.LayoutParams.FLAG_SECURE
+            )
+        }
 
         enableEdgeToEdge()
         setContent {

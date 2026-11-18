@@ -41,23 +41,25 @@ import java.io.File
 @Composable
 fun EmptyStateCard(title: String, message: String) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceVariantLight),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp)
+            .padding(vertical = 6.dp)
     ) {
         Column(
-            modifier = Modifier.padding(24.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
                 imageVector = Icons.Default.Inbox,
                 contentDescription = null,
                 tint = TextMutedDark,
-                modifier = Modifier.size(40.dp)
+                modifier = Modifier.size(32.dp)
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = TextPrimaryDark)
@@ -104,12 +106,13 @@ fun MaterialCard(
     onPlayVideo: ((MaterialItem) -> Unit)? = null,
     onOpenDocument: ((MaterialItem) -> Unit)? = null,
     onDownload: ((MaterialItem) -> Unit)? = null,
-    onDeleteDownload: ((MaterialItem) -> Unit)? = null
+    onDeleteDownload: ((MaterialItem) -> Unit)? = null,
+    onSaveToPhone: ((MaterialItem) -> Unit)? = null
 ) {
     Card(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("material_card_${material.id}")
@@ -121,7 +124,7 @@ fun MaterialCard(
                 } else Modifier
             )
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -130,10 +133,10 @@ fun MaterialCard(
                 // Type badge & File size
                 val (badgeColor, badgeText, badgeIcon) = when (material.type) {
                     MaterialType.VIDEO -> Triple(RoseAccent, "VIDEO", Icons.Default.PlayCircle)
-                    MaterialType.AUDIO -> Triple(Color(0xFF0D9488), "SAUTI / AUDIO", Icons.Default.GraphicEq)
-                    MaterialType.PHOTO -> Triple(Color(0xFF8B5CF6), "PICHA", Icons.Default.Image)
-                    MaterialType.NOTES -> Triple(EmeraldAccent, "NOTHI ZA MUHULA", Icons.Default.MenuBook)
-                    MaterialType.DOCUMENT -> Triple(IndigoPrimary, "NYARAKA / PDF", Icons.Default.Description)
+                    MaterialType.AUDIO -> Triple(IndigoAccent, "SAUTI / AUDIO", Icons.Default.GraphicEq)
+                    MaterialType.PHOTO -> Triple(AmberGold, "PICHA", Icons.Default.Image)
+                    MaterialType.NOTES -> Triple(EmeraldAccent, "NOTHI", Icons.Default.MenuBook)
+                    MaterialType.DOCUMENT -> Triple(IndigoPrimary, "PDF / NYARAKA", Icons.Default.Description)
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -197,21 +200,24 @@ fun MaterialCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Text(
                 text = material.title,
-                style = MaterialTheme.typography.titleMedium.copy(
+                style = MaterialTheme.typography.titleSmall.copy(
                     fontWeight = FontWeight.Bold,
                     color = TextPrimaryDark
                 )
             )
 
-            Text(
-                text = material.description,
-                style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
-                modifier = Modifier.padding(top = 4.dp)
-            )
+            if (material.description.isNotBlank()) {
+                Text(
+                    text = material.description,
+                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
+                    maxLines = 2,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
 
             // Offline status badge or Download progress indicator
             if (material.downloadProgress != null) {
@@ -378,32 +384,62 @@ fun MaterialCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Action Buttons: [Pakua Nyenzo (Download)] and [Fungua / Tazama (Open/Play)]
+            // Action Buttons: [Pakua Offline] + [Hifadhi Simuni (Downloads)] + [Fungua / Tazama]
+            val canOfferOfflineDownload = !material.isDownloaded && material.localCachePath == null &&
+                material.downloadProgress == null && onDownload != null
+            val canOfferPublicSave = onSaveToPhone != null && !MediaStorageManager.isWebStreamingPageUrl(material.urlOrPath)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // Download button (only if not yet downloaded and not downloading)
-                if (!material.isDownloaded && material.localCachePath == null && material.downloadProgress == null && onDownload != null) {
+                if (canOfferOfflineDownload) {
                     FilledTonalButton(
-                        onClick = { onDownload(material) },
+                        onClick = { onDownload!!(material) },
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("material_download_btn_${material.id}")
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Download,
-                            contentDescription = null,
+                            imageVector = Icons.Default.CloudDownload,
+                            contentDescription = "Pakua Offline",
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "Pakua",
+                            text = "Offline",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (canOfferPublicSave) {
+                    OutlinedButton(
+                        onClick = { onSaveToPhone!!(material) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .then(if (canOfferOfflineDownload) Modifier else Modifier.weight(0.95f))
+                            .testTag("material_save_downloads_btn_${material.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Download,
+                            contentDescription = "Hifadhi kwenye Downloads za simu",
+                            tint = IndigoPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Simuni",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = IndigoPrimary
                         )
                     }
                 }
@@ -412,7 +448,7 @@ fun MaterialCard(
                 val isMediaPlayable = material.type == MaterialType.VIDEO || material.type == MaterialType.AUDIO
                 val primaryBtnColor = when (material.type) {
                     MaterialType.VIDEO -> RoseAccent
-                    MaterialType.AUDIO -> Color(0xFF0D9488)
+                    MaterialType.AUDIO -> IndigoAccent
                     else -> IndigoPrimary
                 }
                 Button(
@@ -424,9 +460,10 @@ fun MaterialCard(
                         }
                     },
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = primaryBtnColor),
                     modifier = Modifier
-                        .weight(if (!material.isDownloaded && material.localCachePath == null && material.downloadProgress == null && onDownload != null) 1.2f else 1f)
+                        .weight(1.25f)
                         .testTag("material_open_btn_${material.id}")
                 ) {
                     Icon(
@@ -438,14 +475,14 @@ fun MaterialCard(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = when (material.type) {
-                            MaterialType.VIDEO -> if (material.isDownloaded) "Tazama Video (Offline)" else "Tazama Video"
-                            MaterialType.AUDIO -> if (material.isDownloaded) "Sikiliza Sauti (Offline)" else "Sikiliza Sauti"
-                            MaterialType.PHOTO -> if (material.isDownloaded) "Tazama Picha (Offline)" else "Tazama Picha"
-                            MaterialType.NOTES -> "Soma Nothi"
-                            MaterialType.DOCUMENT -> if (material.isDownloaded) "Fungua Nyenzo (Offline)" else "Fungua Nyenzo / PDF"
+                            MaterialType.VIDEO -> "Tazama"
+                            MaterialType.AUDIO -> "Sikiliza"
+                            MaterialType.PHOTO -> "Tazama"
+                            MaterialType.NOTES -> "Soma"
+                            MaterialType.DOCUMENT -> "Fungua"
                         },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -469,7 +506,8 @@ fun MaterialContentViewerDialog(
     onToggleBookmark: (String) -> Unit,
     localReadableFile: File? = null,
     isPreparingFile: Boolean = false,
-    onPrepareAndOpenExternal: ((MaterialItem) -> Unit)? = null
+    onPrepareAndOpenExternal: ((MaterialItem) -> Unit)? = null,
+    onSaveToPhone: ((MaterialItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
@@ -511,8 +549,8 @@ fun MaterialContentViewerDialog(
                     }
                     val tint = when (material.type) {
                         MaterialType.VIDEO -> RoseAccent
-                        MaterialType.AUDIO -> Color(0xFF0D9488)
-                        MaterialType.PHOTO -> Color(0xFF8B5CF6)
+                        MaterialType.AUDIO -> IndigoAccent
+                        MaterialType.PHOTO -> AmberGold
                         MaterialType.NOTES -> EmeraldAccent
                         MaterialType.DOCUMENT -> IndigoPrimary
                     }
@@ -725,6 +763,20 @@ fun MaterialContentViewerDialog(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Export to phone public Downloads button
+                if (onSaveToPhone != null && !MediaStorageManager.isWebStreamingPageUrl(material.urlOrPath)) {
+                    Button(
+                        onClick = { onSaveToPhone(material) },
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Hifadhi Kwenye Downloads ya Simu", fontWeight = FontWeight.Bold)
                     }
                 }
 

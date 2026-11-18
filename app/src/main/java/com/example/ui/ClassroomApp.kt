@@ -90,7 +90,7 @@ fun ClassroomApp(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
                                     .background(IndigoPrimary),
                                 contentAlignment = Alignment.Center
@@ -99,21 +99,24 @@ fun ClassroomApp(
                                     imageVector = Icons.Default.School,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
                             Column {
                                 Text(
                                     text = "Wanyambi Class",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = TextPrimaryDark
-                                    )
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Afya na Uzalishaji wa Wanyama (SUZA)",
-                                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
+                                    text = "SUZA • Animal Health",
+                                    style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark),
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -122,15 +125,15 @@ fun ClassroomApp(
                         // Offline Caching & Sync Badge
                         Surface(
                             color = if (isOfflineMode) AmberContainer else EmeraldContainer,
-                            shape = RoundedCornerShape(16.dp),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .padding(end = 6.dp)
+                                .padding(end = 4.dp)
                                 .clickable { showOfflineCacheDialog = true }
                                 .testTag("offline_status_badge")
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
                             ) {
                                 Icon(
                                     imageVector = if (isOfflineMode) {
@@ -140,19 +143,20 @@ fun ClassroomApp(
                                     },
                                     contentDescription = "Hali ya Mtandao",
                                     tint = if (isOfflineMode) AmberGold else EmeraldAccent,
-                                    modifier = Modifier.size(14.dp)
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = if (isOfflineMode) {
-                                        if (pendingSyncCount > 0) "Offline ($pendingSyncCount)" else "Nje ya Mtandao"
+                                        if (pendingSyncCount > 0) "Offline ($pendingSyncCount)" else "Offline"
                                     } else {
-                                        if (syncState.isSyncing) "Inasawazisha..." else "Mtandaoni"
+                                        if (syncState.isSyncing) "Sync..." else "Online"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = if (isOfflineMode) AmberGold else EmeraldAccent
-                                    )
+                                    ),
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -208,6 +212,7 @@ fun ClassroomApp(
 
                         // Current Role Badge with secure password gate
                         Box {
+                            val isRealSuperAdmin by viewModel.isRealSuperAdmin.collectAsState()
                             Surface(
                                 color = when (currentUser?.role) {
                                     UserRole.SUPER_ADMIN -> AmberGold
@@ -219,10 +224,10 @@ fun ClassroomApp(
                                 shape = RoundedCornerShape(16.dp),
                                 modifier = Modifier
                                     .clickable {
-                                        if (currentUser?.role?.isAdmin == true) {
+                                        if (isRealSuperAdmin || currentUser?.role?.isAdmin == true) {
                                             showRoleMenu = true
                                         } else {
-                                            // Secure: Students cannot open admin role switcher without password
+                                            // Secure: Students cannot switch roles or open admin controls
                                             targetRoleToSwitch = UserRole.SUPER_ADMIN
                                             adminPasswordInput = ""
                                             adminAuthError = null
@@ -250,16 +255,17 @@ fun ClassroomApp(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = when (currentUser?.role) {
-                                            UserRole.SUPER_ADMIN -> "Msimamizi Mkuu"
+                                            UserRole.SUPER_ADMIN -> "Super Admin"
                                             UserRole.CO_ADMIN -> "Co-Admin"
                                             UserRole.ADMIN -> "Admin"
                                             UserRole.CR -> "Class Rep"
-                                            else -> "Mwanafunzi (Wanyambi)"
+                                            else -> "Mwanafunzi"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = FontWeight.Bold,
                                             color = Color.White
-                                        )
+                                        ),
+                                        maxLines = 1
                                     )
                                     Icon(Icons.Default.ArrowDropDown, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 }
@@ -269,39 +275,41 @@ fun ClassroomApp(
                                 expanded = showRoleMenu,
                                 onDismissRequest = { showRoleMenu = false }
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text("Msimamizi Mkuu (Super Admin)") },
-                                    leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = AmberGold) },
-                                    onClick = {
-                                        viewModel.switchRole(UserRole.SUPER_ADMIN)
-                                        showRoleMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Msimamizi Mwenza (Co-Admin)") },
-                                    leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = IndigoPrimary) },
-                                    onClick = {
-                                        viewModel.switchRole(UserRole.CO_ADMIN)
-                                        showRoleMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Class Rep (CR)") },
-                                    leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = IndigoAccent) },
-                                    onClick = {
-                                        viewModel.switchRole(UserRole.CR)
-                                        showRoleMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Mwanafunzi wa SUZA") },
-                                    leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = EmeraldAccent) },
-                                    onClick = {
-                                        viewModel.switchRole(UserRole.STUDENT)
-                                        showRoleMenu = false
-                                    }
-                                )
-                                HorizontalDivider()
+                                if (isRealSuperAdmin) {
+                                    DropdownMenuItem(
+                                        text = { Text("Msimamizi Mkuu (Super Admin)") },
+                                        leadingIcon = { Icon(Icons.Default.Shield, contentDescription = null, tint = AmberGold) },
+                                        onClick = {
+                                            viewModel.switchRole(UserRole.SUPER_ADMIN)
+                                            showRoleMenu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Msimamizi Mwenza (Co-Admin)") },
+                                        leadingIcon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = IndigoPrimary) },
+                                        onClick = {
+                                            viewModel.switchRole(UserRole.CO_ADMIN)
+                                            showRoleMenu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Class Rep (CR)") },
+                                        leadingIcon = { Icon(Icons.Default.Star, contentDescription = null, tint = IndigoAccent) },
+                                        onClick = {
+                                            viewModel.switchRole(UserRole.CR)
+                                            showRoleMenu = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Mwanafunzi wa SUZA") },
+                                        leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = EmeraldAccent) },
+                                        onClick = {
+                                            viewModel.switchRole(UserRole.STUDENT)
+                                            showRoleMenu = false
+                                        }
+                                    )
+                                    HorizontalDivider()
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Wasifu Wangu (Student Profile)") },
                                     leadingIcon = { Icon(Icons.Default.AccountCircle, contentDescription = null, tint = IndigoPrimary) },
@@ -328,10 +336,6 @@ fun ClassroomApp(
                                     }
                                 )
                             }
-                        }
-
-                        IconButton(onClick = { viewModel.logout() }) {
-                            Icon(Icons.Default.Logout, contentDescription = "Toka kwenye mfumo", tint = TextSecondaryDark)
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceLight)
@@ -411,14 +415,14 @@ fun ClassroomApp(
         bottomBar = {
             NavigationBar(
                 containerColor = SurfaceLight,
-                tonalElevation = 8.dp,
+                tonalElevation = 4.dp,
                 windowInsets = WindowInsets.navigationBars
             ) {
                 NavigationBarItem(
                     selected = currentScreen == 0,
                     onClick = { currentScreen = 0 },
                     icon = { Icon(Icons.Default.School, contentDescription = null) },
-                    label = { Text("Masomo & Sem") },
+                    label = { Text("Masomo", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = IndigoPrimary,
                         selectedTextColor = IndigoPrimary,
@@ -430,11 +434,11 @@ fun ClassroomApp(
                     selected = currentScreen == 1,
                     onClick = { currentScreen = 1 },
                     icon = { Icon(Icons.Default.Forum, contentDescription = null) },
-                    label = { Text("Majadiliano") },
+                    label = { Text("Majadiliano", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = EmeraldAccent,
-                        selectedTextColor = EmeraldAccent,
-                        indicatorColor = EmeraldContainer
+                        selectedIconColor = IndigoPrimary,
+                        selectedTextColor = IndigoPrimary,
+                        indicatorColor = IndigoContainer
                     ),
                     modifier = Modifier.testTag("nav_discussion")
                 )
@@ -442,7 +446,7 @@ fun ClassroomApp(
                     selected = currentScreen == 2,
                     onClick = { currentScreen = 2 },
                     icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
-                    label = { Text("Ratiba & Notisi") },
+                    label = { Text("Ratiba", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = IndigoPrimary,
                         selectedTextColor = IndigoPrimary,
@@ -464,7 +468,7 @@ fun ClassroomApp(
                         }
                     },
                     icon = { Icon(Icons.Default.AdminPanelSettings, contentDescription = null) },
-                    label = { Text("Admin Panel") },
+                    label = { Text("Usimamizi", maxLines = 1) },
                     colors = NavigationBarItemDefaults.colors(
                         selectedIconColor = AmberGold,
                         selectedTextColor = AmberGold,
@@ -587,20 +591,8 @@ fun ClassroomApp(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Jopo la Usimamizi linahitaji akaunti yenye mamlaka ya Msimamizi Mkuu (Super Admin) au Msimamizi (Admin). Weka nenosiri lako la akaunti au PIN ya usalama ya Admin:",
+                        text = "Jopo la Usimamizi linahitaji akaunti iliyoidhinishwa na seva yenye cheo cha Msimamizi Mkuu (Super Admin) au Msimamizi Mwenza (Co-Admin).",
                         style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                    )
-                    OutlinedTextField(
-                        value = adminPasswordInput,
-                        onValueChange = {
-                            adminPasswordInput = it
-                            adminAuthError = null
-                        },
-                        label = { Text("Nenosiri la Akaunti au PIN ya Admin") },
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                        singleLine = true,
-                        isError = adminAuthError != null,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_auth_password_input")
                     )
                     if (adminAuthError != null) {
                         Text(
@@ -613,15 +605,11 @@ fun ClassroomApp(
             confirmButton = {
                 Button(
                     onClick = {
-                        val input = adminPasswordInput.trim()
                         if (currentUser?.role?.isAdmin == true) {
                             showAdminAuthModal = false
                             currentScreen = 3
-                        } else if (input.isNotBlank() && viewModel.verifyAdminPin(input)) {
-                            showAdminAuthModal = false
-                            currentScreen = 3
                         } else {
-                            adminAuthError = "Huna mamlaka ya usimamizi au nenosiri si sahihi."
+                            adminAuthError = "Akaunti yako haina mamlaka ya usimamizi. Wasiliana na Msimamizi Mkuu."
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AmberGold)

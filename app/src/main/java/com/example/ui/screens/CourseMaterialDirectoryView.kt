@@ -211,16 +211,17 @@ fun CourseMaterialDirectoryView(
                                 .testTag("library_search_input")
                         )
 
-                        // Quick Upload Action Button
-                        FilledTonalButton(
-                            onClick = { onOpenUpload(null, "Y1S1") },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(46.dp).testTag("library_upload_quick_btn")
-                        ) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = "Pakia", modifier = Modifier.size(16.dp), tint = IndigoPrimary)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Pakia", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                        if (canUpload) {
+                            FilledTonalButton(
+                                onClick = { onOpenUpload(null, "Y1S1") },
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(46.dp).testTag("library_upload_quick_btn")
+                            ) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = "Pakia", modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pakia", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                            }
                         }
                     }
                 }
@@ -238,13 +239,6 @@ fun CourseMaterialDirectoryView(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                        Text(
-                            text = "Chagua Muhula wa Masomo (Semester):",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = TextSecondaryDark)
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -402,24 +396,24 @@ fun CourseMaterialDirectoryView(
                     if (catalogMaterials.isEmpty()) {
                         item {
                             Card(
-                                shape = RoundedCornerShape(16.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = SurfaceLight),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 30.dp)
+                                    .padding(vertical = 12.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(30.dp),
+                                        .padding(16.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
-                                    Icon(Icons.Default.SearchOff, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(48.dp))
-                                    Spacer(modifier = Modifier.height(10.dp))
+                                    Icon(Icons.Default.SearchOff, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(40.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     Text(
                                         text = "Hakuna Nyenzo Zilizopatikana",
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp
+                                        fontSize = 14.sp
                                     )
                                     Text(
                                         text = "Jaribu kubadili vichujio vya muhula au jina la utafutaji.",
@@ -440,7 +434,8 @@ fun CourseMaterialDirectoryView(
                                 onPlayVideo = { videoItem -> playingVideoMaterial = videoItem },
                                 onOpenDocument = { docItem -> viewingDocumentMaterial = docItem },
                                 onDownload = { downloadItem -> viewModel.downloadMaterial(downloadItem.id) },
-                                onDeleteDownload = { deleteItem -> viewModel.removeDownloadedMaterial(deleteItem.id) }
+                                onDeleteDownload = { deleteItem -> viewModel.removeDownloadedMaterial(deleteItem.id) },
+                                onSaveToPhone = { saveItem -> viewModel.saveMaterialToPhoneDownloads(saveItem) }
                             )
                         }
                     }
@@ -566,7 +561,8 @@ fun CourseMaterialDirectoryView(
                                 onPlayVideo = { videoItem -> playingVideoMaterial = videoItem },
                                 onOpenDocument = { docItem -> viewingDocumentMaterial = docItem },
                                 onDownload = { downloadItem -> viewModel.downloadMaterial(downloadItem.id) },
-                                onDeleteDownload = { deleteItem -> viewModel.removeDownloadedMaterial(deleteItem.id) }
+                                onDeleteDownload = { deleteItem -> viewModel.removeDownloadedMaterial(deleteItem.id) },
+                                onSaveToPhone = { saveItem -> viewModel.saveMaterialToPhoneDownloads(saveItem) }
                             )
                         }
                     }
@@ -593,6 +589,7 @@ fun CourseMaterialDirectoryView(
             onDismiss = { playingVideoMaterial = null },
             onToggleBookmark = { viewModel.toggleBookmark(latestMat.id) },
             onDownload = { viewModel.downloadMaterial(it) },
+            onSaveToPhone = { viewModel.saveMaterialToPhoneDownloads(it) },
             userEmail = currentUser?.email.orEmpty(),
             localReadableFile = preparedLocalFile
         )
@@ -610,6 +607,9 @@ fun CourseMaterialDirectoryView(
             },
             onToggleBookmark = { id ->
                 viewModel.toggleBookmark(id)
+            },
+            onSaveToPhone = { item ->
+                viewModel.saveMaterialToPhoneDownloads(item)
             },
             localReadableFile = preparedLocalFile,
             isPreparingFile = isPreparingFile,
@@ -903,7 +903,8 @@ private fun SubjectMaterialsListingView(
     onPlayVideo: (MaterialItem) -> Unit,
     onOpenDocument: (MaterialItem) -> Unit,
     onDownload: (MaterialItem) -> Unit,
-    onDeleteDownload: (MaterialItem) -> Unit
+    onDeleteDownload: (MaterialItem) -> Unit,
+    onSaveToPhone: (MaterialItem) -> Unit = {}
 ) {
     val filteredMaterials = materials.filter { item ->
         val matchSearch = searchQuery.isBlank() ||
@@ -977,7 +978,10 @@ private fun SubjectMaterialsListingView(
                 onDownload = { downloadItem ->
                     if (isRestricted) onRequestUnlock(downloadItem) else onDownload(downloadItem)
                 },
-                onDeleteDownload = { deleteItem -> onDeleteDownload(deleteItem) }
+                onDeleteDownload = { deleteItem -> onDeleteDownload(deleteItem) },
+                onSaveToPhone = { saveItem ->
+                    if (isRestricted) onRequestUnlock(saveItem) else onSaveToPhone(saveItem)
+                }
             )
         }
 
@@ -986,14 +990,14 @@ private fun SubjectMaterialsListingView(
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = SurfaceLight),
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp)
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp)
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(24.dp),
+                        modifier = Modifier.fillMaxWidth().padding(16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Icon(Icons.Default.FolderZip, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(44.dp))
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Icon(Icons.Default.FolderZip, contentDescription = null, tint = TextMutedDark, modifier = Modifier.size(38.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         Text(text = "Hakuna nyenzo zilizopatikana kwenye somo hili", fontWeight = FontWeight.Bold)
                     }
                 }
