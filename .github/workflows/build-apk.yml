@@ -52,37 +52,14 @@ jobs:
           ls -lh debug.keystore
           chmod +x gradlew
 
-      - name: Prepare google-services.json
+      - name: Sync Firebase config and Application ID
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
           FIRESTORE_DATABASE_ID: ${{ secrets.FIRESTORE_DATABASE_ID }}
-        run: |
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Loaded app/google-services.json from repository secret."
-            if ! grep -q "gen-lang-client-0249035275" app/google-services.json; then
-              TARGET_DB="${FIRESTORE_DATABASE_ID:-(default)}"
-              printf '%s\n' \
-                '<?xml version="1.0" encoding="utf-8" standalone="no"?>' \
-                '<resources>' \
-                "    <string name=\"firestore_database_id\" translatable=\"false\">${TARGET_DB}</string>" \
-                '</resources>' > app/src/main/res/values/firebase_applet_config.xml
-              echo "Switched firestore_database_id to ${TARGET_DB} for custom Firebase project."
-            fi
-          elif [ ! -f app/google-services.json ]; then
-            echo "::error::Missing app/google-services.json! Add repository secret GOOGLE_SERVICES_JSON or upload app/google-services.json to your private repo."
-            exit 1
-          fi
-          ls -lh app/google-services.json
-
-      - name: Apply optional custom Application ID
-        env:
           CUSTOM_APPLICATION_ID: ${{ secrets.CUSTOM_APPLICATION_ID }}
         run: |
-          if [ -n "$CUSTOM_APPLICATION_ID" ]; then
-            sed -i "s/applicationId = \"[^\"]*\"/applicationId = \"${CUSTOM_APPLICATION_ID}\"/" app/build.gradle.kts
-            echo "Applied custom applicationId: $CUSTOM_APPLICATION_ID"
-          fi
+          python3 scripts/ci_sync_firebase_config.py
+          ls -lh app/google-services.json
 
       - name: Check optional release signing secrets
         id: release_check
