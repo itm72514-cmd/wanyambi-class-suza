@@ -5,12 +5,36 @@ service firebase.storage {
       return request.auth != null;
     }
 
-    // --- ACADEMIC STUDY MATERIALS (Videos, Audio, Photos, PDFs, Documents) ---
+    function isOwnerSuperEmail() {
+      return isAuthenticated()
+        && request.auth.token.email == 'itm.72514@gmail.com'
+        && request.auth.token.email_verified == true;
+    }
+
+    function isSuper() {
+      return isAuthenticated() && (
+        request.auth.token.superadmin == true ||
+        isOwnerSuperEmail()
+      );
+    }
+
+    function isStaff() {
+      return isAuthenticated() && (
+        request.auth.token.admin == true ||
+        request.auth.token.superadmin == true ||
+        isOwnerSuperEmail()
+      );
+    }
+
+    // --- ACADEMIC STUDY MATERIALS ---
     match /academic_materials/{semesterId}/{subjectId}/{fileName} {
-      allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
-        && request.resource.size < 250 * 1024 * 1024; // Max 250MB
-      allow delete: if isAuthenticated();
+      allow read: if isStaff() || (
+        isAuthenticated()
+        && request.auth.token.device != null
+      );
+      allow write: if isStaff()
+        && request.resource.size < 250 * 1024 * 1024;
+      allow delete: if isSuper();
     }
 
     // --- CLASS CHAT ATTACHMENTS ---
@@ -18,18 +42,18 @@ service firebase.storage {
       allow read: if isAuthenticated();
       allow write: if isAuthenticated()
         && request.auth.uid == userId
-        && request.resource.size < 50 * 1024 * 1024; // Max 50MB
-      allow delete: if isAuthenticated() && request.auth.uid == userId;
+        && request.resource.size < 50 * 1024 * 1024;
+      allow delete: if isStaff() || (isAuthenticated() && request.auth.uid == userId);
     }
 
-    // --- USER PROFILE AVATARS ---
+    // --- AVATARS ---
     match /avatars/{userId} {
       allow read: if isAuthenticated();
       allow write: if isAuthenticated()
         && request.auth.uid == userId
-        && request.resource.size < 5 * 1024 * 1024 // Max 5MB
+        && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
-      allow delete: if isAuthenticated() && request.auth.uid == userId;
+      allow delete: if isStaff() || (isAuthenticated() && request.auth.uid == userId);
     }
   }
 }

@@ -24,9 +24,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.example.BuildConfig
 import com.example.data.model.StudentMember
 import com.example.data.model.StudentStatus
 import com.example.data.model.UserRole
+import com.example.data.service.AppUpdateState
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
 
@@ -146,10 +150,15 @@ fun SuperAdminProtectedSettingsDialog(
 ) {
     val students by viewModel.students.collectAsState()
     val adminPin by viewModel.adminPin.collectAsState()
+    val githubUpdateRepo by viewModel.githubUpdateRepo.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var studentSearchQuery by remember { mutableStateOf("") }
     var newPinText by remember { mutableStateOf("") }
+    var showNewPinChars by remember { mutableStateOf(false) }
+    var repoInput by remember(githubUpdateRepo) { mutableStateOf(githubUpdateRepo) }
     var showAssignCoAdminDialog by remember { mutableStateOf(false) }
 
     val coAdmins = students.filter { it.role == UserRole.CO_ADMIN }
@@ -213,25 +222,32 @@ fun SuperAdminProtectedSettingsDialog(
                     .background(BackgroundLight)
             ) {
                 // Secondary Tab Navigation
-                TabRow(
+                ScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = SurfaceLight,
-                    contentColor = IndigoPrimary
+                    contentColor = IndigoPrimary,
+                    edgePadding = 8.dp
                 ) {
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("Wasimamizi Wenza (${coAdmins.size}/2)", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        text = { Text("Wasimamizi (${coAdmins.size}/2)", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("Namba za SUZA (${students.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        text = { Text("SUZA Reg (${students.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
                     )
                     Tab(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        text = { Text("Usalama wa PIN", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        text = { Text("Usalama wa PIN", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
+                    )
+                    Tab(
+                        selected = selectedTab == 3,
+                        onClick = { selectedTab = 3 },
+                        text = { Text("Sasisho (GitHub)", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) },
+                        modifier = Modifier.testTag("super_admin_github_tab")
                     )
                 }
 
@@ -557,8 +573,13 @@ fun SuperAdminProtectedSettingsDialog(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(text = "PIN ya sasa:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                            Text(text = adminPin, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AmberGold)
+                                            Text(text = "Hali ya PIN:", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                            Text(
+                                                text = if (adminPin.isNotBlank()) "•••• (PBKDF2-SHA256)" else "Imefungwa Salama",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = AmberGold
+                                            )
                                         }
                                     }
 
@@ -567,8 +588,17 @@ fun SuperAdminProtectedSettingsDialog(
                                     OutlinedTextField(
                                         value = newPinText,
                                         onValueChange = { newPinText = it },
-                                        label = { Text("Weka PIN Mpya ya Usalama") },
+                                        label = { Text("Weka PIN Mpya ya Usalama (tarakimu 4+)") },
                                         singleLine = true,
+                                        visualTransformation = if (showNewPinChars) VisualTransformation.None else PasswordVisualTransformation(),
+                                        trailingIcon = {
+                                            IconButton(onClick = { showNewPinChars = !showNewPinChars }) {
+                                                Icon(
+                                                    imageVector = if (showNewPinChars) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                    contentDescription = "Onyesha au Ficha PIN"
+                                                )
+                                            }
+                                        },
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("protected_new_pin_input")
@@ -578,20 +608,206 @@ fun SuperAdminProtectedSettingsDialog(
 
                                     Button(
                                         onClick = {
-                                            if (newPinText.isNotBlank()) {
+                                            if (newPinText.trim().length >= 4) {
                                                 viewModel.updateAdminPin(newPinText.trim())
                                                 newPinText = ""
                                             }
                                         },
-                                        enabled = newPinText.isNotBlank(),
+                                        enabled = newPinText.trim().length >= 4,
                                         colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .testTag("protected_save_pin_button")
                                     ) {
                                         Text("Hifadhi PIN Mpya", fontWeight = FontWeight.Bold)
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    // TAB 3: DIRECT GITHUB RELEASES UPDATE MANAGEMENT
+                    3 -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = IndigoContainer)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = IndigoPrimary)
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Sasisho la Moja kwa Moja (GitHub Releases)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Toleo la sasa kwenye simu: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    Text(
+                                        text = "Weka anwani ya GitHub Repository yako ili wanafunzi wote wapate taarifa na kupakua matoleo mapya moja kwa moja kwa usalama wa HTTPS + SHA-256.",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                                    )
+                                }
+                            }
+
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = SurfaceLight)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(
+                                        value = repoInput,
+                                        onValueChange = { repoInput = it },
+                                        label = { Text("GitHub Repository (owner/repo)") },
+                                        placeholder = { Text("mfano: jina-lako/wanyambi-class") },
+                                        singleLine = true,
+                                        leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = IndigoPrimary) },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("github_repo_input")
+                                    )
+
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                        Button(
+                                            onClick = { viewModel.updateGitHubRepo(repoInput) },
+                                            enabled = repoInput.isNotBlank(),
+                                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("save_github_repo_btn")
+                                        ) {
+                                            Text("Hifadhi Repo", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { viewModel.checkForAppUpdate(silentIfConfigured = false) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_check_github_update_btn")
+                                        ) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Kagua Update", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+
+                                    when (val state = updateState) {
+                                        is AppUpdateState.Checking -> {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Text("Inakagua toleo jipya kwenye GitHub...", fontSize = 12.sp)
+                                            }
+                                        }
+                                        is AppUpdateState.UpToDate -> {
+                                            Surface(color = EmeraldContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    text = "App iko toleo la hivi punde (v${state.currentVersion}) • Imekaguliwa ${state.checkedAt}",
+                                                    color = EmeraldAccent,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(10.dp)
+                                                )
+                                            }
+                                        }
+                                        is AppUpdateState.UpdateAvailable -> {
+                                            Surface(color = AmberContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        text = "Toleo Jipya: ${state.release.tagName} (${state.release.releaseTitle})",
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = AmberGold
+                                                    )
+                                                    if (state.release.releaseNotes.isNotBlank()) {
+                                                        Text(text = state.release.releaseNotes, fontSize = 12.sp)
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        if (state.release.apkDownloadUrl != null) {
+                                                            Button(
+                                                                onClick = { viewModel.downloadAppUpdate(context) },
+                                                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent)
+                                                            ) {
+                                                                Text("Pakua APK", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                            }
+                                                        }
+                                                        OutlinedButton(
+                                                            onClick = { viewModel.openUpdateReleaseInBrowser(context, state.release.releasePageUrl) }
+                                                        ) {
+                                                            Text("Fungua GitHub", fontSize = 12.sp)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        is AppUpdateState.Downloading -> {
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text("Inapakua ${state.fileName} (${(state.progress * 100).toInt()}%)...", fontSize = 12.sp)
+                                                LinearProgressIndicator(progress = { state.progress }, modifier = Modifier.fillMaxWidth())
+                                            }
+                                        }
+                                        is AppUpdateState.DownloadReady -> {
+                                            Surface(color = EmeraldContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text("Faili liko tayari: ${state.fileName}", fontWeight = FontWeight.Bold, color = EmeraldAccent)
+                                                    Text(state.savedLocationMessage, fontSize = 11.sp)
+                                                    Text(
+                                                        text = if (state.sha256Verified == true) "SHA-256 Imethibitishwa ✓" else "SHA-256: ${state.sha256Hex.take(16)}...",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    Button(
+                                                        onClick = { viewModel.openDownloadedUpdate(context) },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent)
+                                                    ) {
+                                                        Text("Sakinisha Sasa", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        is AppUpdateState.Error -> {
+                                            Surface(color = RoseContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                                Text(
+                                                    text = state.message,
+                                                    color = RoseAccent,
+                                                    fontSize = 12.sp,
+                                                    modifier = Modifier.padding(10.dp)
+                                                )
+                                            }
+                                        }
+                                        AppUpdateState.Idle -> Unit
+                                    }
+                                }
+                            }
+
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = SurfaceVariantLight)
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Jinsi ya Kutoa Update Mpya Kutoka GitHub:",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp
+                                    )
+                                    Text(
+                                        text = "1. Ongeza versionName na versionCode kwenye app/build.gradle.kts (mfano 1.1).\n" +
+                                            "2. Weka GitHub Repository yako hapo juu na ubofye 'Hifadhi Repo'.\n" +
+                                            "3. Kwenye kompyuta yako au GitHub, sukuma tag mpya (mfano: git tag v1.1 && git push origin v1.1).\n" +
+                                            "4. GitHub Actions itajenga APK + SHA-256 moja kwa moja na kuichapisha kwenye Releases, na wanafunzi wataiona ndani ya app papo hapo!",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                                    )
                                 }
                             }
                         }

@@ -23,5 +23,6 @@ data class PushNotificationPayload(
     val targetSemesterId: String? = null,
     val timestamp: String,
     val isRead: Boolean = false,
-    val senderName: String? = null
+    val senderName: String? = null,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
 )

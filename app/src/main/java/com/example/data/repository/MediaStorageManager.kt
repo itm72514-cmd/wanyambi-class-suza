@@ -20,6 +20,7 @@ import com.example.R
 import com.example.data.local.EncryptedFileStorage
 import com.example.data.model.MaterialItem
 import com.example.data.model.MaterialType
+import com.example.data.security.AppSecurityGuard
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -114,8 +115,29 @@ object MediaStorageManager {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
+    }
+
+    private fun executeValidatedHttpRequest(initialUrl: String): okhttp3.Response {
+        var currentUrl = AppSecurityGuard.validateHttpsUrl(initialUrl).getOrThrow()
+        var hops = 0
+        while (true) {
+            val request = Request.Builder().url(currentUrl).build()
+            val response = httpClient.newCall(request).execute()
+            if (!response.isRedirect) {
+                return response
+            }
+            val location = response.header("Location").orEmpty()
+            response.close()
+            if (hops >= 5 || location.isBlank()) {
+                throw SecurityException("Mwelekeo wa kiungo (Redirect) umezuiwa kwa usalama.")
+            }
+            val resolved = request.url.resolve(location)?.toString().orEmpty()
+            currentUrl = AppSecurityGuard.validateHttpsUrl(resolved).getOrThrow()
+            hops++
+        }
     }
 
     fun inspectUri(context: Context, uri: Uri, fallbackType: MaterialType? = null): PickedFileInfo {
@@ -123,20 +145,28 @@ object MediaStorageManager {
         var displayName = ""
         var sizeBytes = 0L
 
-        runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (nameIdx >= 0) {
-                            displayName = cursor.getString(nameIdx).orEmpty()
-                        }
-                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                            sizeBytes = cursor.getLong(sizeIdx)
+        if (uri.scheme == ContentResolver.SCHEME_FILE && !uri.path.isNullOrBlank()) {
+            val localFile = File(uri.path!!)
+            if (localFile.exists()) {
+                displayName = localFile.name
+                sizeBytes = localFile.length()
+            }
+        } else {
+            runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                    ?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (nameIdx >= 0) {
+                                displayName = cursor.getString(nameIdx).orEmpty()
+                            }
+                            val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                                sizeBytes = cursor.getLong(sizeIdx)
+                            }
                         }
                     }
-                }
+            }
         }
 
         if (sizeBytes <= 0L) {
@@ -147,7 +177,7 @@ object MediaStorageManager {
             }
         }
 
-        val mimeFromResolver = resolver.getType(uri).orEmpty()
+        val mimeFromResolver = if (uri.scheme == ContentResolver.SCHEME_FILE) "" else resolver.getType(uri).orEmpty()
         val extFromName = displayName.substringAfterLast('.', "").lowercase()
         val mimeFromExt = if (extFromName.isNotBlank()) {
             KNOWN_MIME_BY_EXT[extFromName]
@@ -376,7 +406,12 @@ object MediaStorageManager {
             if (precompressedBytes != null) {
                 tempUploadFile.writeBytes(precompressedBytes)
             } else {
-                context.contentResolver.openInputStream(uri)?.use { input ->
+                val inputStream = if (uri.scheme == ContentResolver.SCHEME_FILE && !uri.path.isNullOrBlank()) {
+                    File(uri.path!!).inputStream()
+                } else {
+                    context.contentResolver.openInputStream(uri)
+                }
+                inputStream?.use { input ->
                     FileOutputStream(tempUploadFile).use { output ->
                         input.copyTo(output, bufferSize = 32 * 1024)
                     }
@@ -512,8 +547,12 @@ object MediaStorageManager {
     }
 
     private fun readUriBytesLimited(context: Context, uri: Uri, maxBytes: Long): ByteArray? {
-        val input = context.contentResolver.openInputStream(uri)
-            ?: throw IllegalStateException("Imeshindikana kusoma faili uliyochagua kutoka kwenye simu.")
+        val input = if (uri.scheme == ContentResolver.SCHEME_FILE && !uri.path.isNullOrBlank()) {
+            val localFile = File(uri.path!!)
+            if (localFile.exists()) localFile.inputStream() else null
+        } else {
+            context.contentResolver.openInputStream(uri)
+        } ?: throw IllegalStateException("Imeshindikana kusoma faili uliyochagua kutoka kwenye simu.")
         return input.use { stream ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(32 * 1024)
@@ -590,16 +629,23 @@ object MediaStorageManager {
         fileNameHint: String = "cloud_item"
     ): File? = withContext(Dispatchers.IO) {
         if (!cloudUrl.startsWith(FIRESTORE_CLOUD_PREFIX)) return@withContext null
-        val fileId = cloudUrl.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
-        if (fileId.isBlank()) return@withContext null
+        val rawFileId = cloudUrl.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
+        if (rawFileId.isBlank()) return@withContext null
+        val fileId = runCatching { AppSecurityGuard.sanitizeIdentifier(rawFileId) }.getOrNull() ?: return@withContext null
 
         val safeHint = sanitizeStorageFileName(fileNameHint)
         val cacheDir = File(context.cacheDir, CLOUD_CACHE_DIR).apply { if (!exists()) mkdirs() }
-        val existing = cacheDir.listFiles()?.firstOrNull { it.name.startsWith("${fileId}_") && it.length() > 0L }
+        val existing = cacheDir.listFiles()?.firstOrNull {
+            it.name.startsWith("${fileId}_") &&
+                it.length() > 0L &&
+                AppSecurityGuard.isFileConfinedToAny(it, listOf(cacheDir))
+        }
         if (existing != null) return@withContext existing
 
         configureDatabase(context)
-        val outFile = File(cacheDir, "${fileId}_$safeHint")
+        val outFile = runCatching {
+            AppSecurityGuard.resolveConfinedFile(cacheDir, "${fileId}_$safeHint")
+        }.getOrNull() ?: return@withContext null
         val ok = runCatching {
             downloadFirestoreCloudFileToFile(context, fileId, outFile) {}
             outFile.exists() && outFile.length() > 0L
@@ -719,12 +765,15 @@ object MediaStorageManager {
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             configureDatabase(context)
+            val safeMatId = AppSecurityGuard.sanitizeIdentifier(material.id)
             val cleanName = resolvePreferredFileName(material)
-            val tempFile = File(getOpenCacheDir(context), "${material.id}_$cleanName")
+            val tempFile = AppSecurityGuard.resolveConfinedFile(getOpenCacheDir(context), "${safeMatId}_$cleanName")
 
             when {
                 material.urlOrPath.startsWith(FIRESTORE_CLOUD_PREFIX) -> {
-                    val fileId = material.urlOrPath.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
+                    val fileId = AppSecurityGuard.sanitizeIdentifier(
+                        material.urlOrPath.removePrefix(FIRESTORE_CLOUD_PREFIX).trim()
+                    )
                     downloadFirestoreCloudFileToFile(context, fileId, tempFile, onProgress)
                 }
                 material.urlOrPath.startsWith("http://", ignoreCase = true) ||
@@ -735,8 +784,7 @@ object MediaStorageManager {
                         )
                     }
                     val effectiveUrl = normalizeExternalMediaUrl(material.urlOrPath)
-                    val request = Request.Builder().url(effectiveUrl).build()
-                    httpClient.newCall(request).execute().use { response ->
+                    executeValidatedHttpRequest(effectiveUrl).use { response ->
                         if (!response.isSuccessful) {
                             throw IllegalStateException("Seva imekataa kupakua (HTTP ${response.code}).")
                         }
@@ -832,7 +880,7 @@ object MediaStorageManager {
                 encPath
             } else {
                 val secureDir = getSecureStreamDir(context)
-                val permanentFile = File(secureDir, "${material.id}_$cleanName")
+                val permanentFile = AppSecurityGuard.resolveConfinedFile(secureDir, "${safeMatId}_$cleanName")
                 tempFile.copyTo(permanentFile, overwrite = true)
                 tempFile.delete()
                 permanentFile.absolutePath
@@ -851,22 +899,32 @@ object MediaStorageManager {
         material: MaterialItem,
         encryptedStorage: EncryptedFileStorage
     ): File? = withContext(Dispatchers.IO) {
+        val safeMatId = runCatching { AppSecurityGuard.sanitizeIdentifier(material.id) }.getOrNull() ?: return@withContext null
         val cleanName = resolvePreferredFileName(material)
-        val openFile = File(getOpenCacheDir(context), "${material.id}_$cleanName")
+        val openDir = getOpenCacheDir(context)
+        val secureDir = getSecureStreamDir(context)
+
+        val openFile = runCatching {
+            AppSecurityGuard.resolveConfinedFile(openDir, "${safeMatId}_$cleanName")
+        }.getOrNull() ?: return@withContext null
         if (openFile.exists() && openFile.length() > 0L) {
             return@withContext openFile
         }
 
         // Check streaming private file
-        val streamFile = File(getSecureStreamDir(context), "${material.id}_$cleanName")
-        if (streamFile.exists() && streamFile.length() > 0L) {
+        val streamFile = runCatching {
+            AppSecurityGuard.resolveConfinedFile(secureDir, "${safeMatId}_$cleanName")
+        }.getOrNull()
+        if (streamFile != null && streamFile.exists() && streamFile.length() > 0L) {
             return@withContext streamFile
         }
 
-        // Check existing localCachePath directly if it's unencrypted stream path
+        // Check existing localCachePath directly only if strictly confined to app-owned media directories
         material.localCachePath?.let { path ->
             val direct = File(path)
-            if (direct.exists() && !path.endsWith(".enc") && direct.length() > 0L) {
+            if (AppSecurityGuard.isFileConfinedToAny(direct, listOf(openDir, secureDir)) &&
+                direct.exists() && !path.endsWith(".enc") && direct.length() > 0L
+            ) {
                 return@withContext direct
             }
         }
@@ -896,9 +954,17 @@ object MediaStorageManager {
         encryptedStorage: EncryptedFileStorage
     ) {
         encryptedStorage.deleteCachedFile(materialId)
-        localCachePath?.let { runCatching { File(it).delete() } }
-        getSecureStreamDir(context).listFiles()?.filter { it.name.startsWith("${materialId}_") }?.forEach { it.delete() }
-        getOpenCacheDir(context).listFiles()?.filter { it.name.startsWith("${materialId}_") }?.forEach { it.delete() }
+        val openDir = getOpenCacheDir(context)
+        val secureDir = getSecureStreamDir(context)
+        val safeMatId = runCatching { AppSecurityGuard.sanitizeIdentifier(materialId) }.getOrNull() ?: return
+        localCachePath?.let { path ->
+            val target = File(path)
+            if (AppSecurityGuard.isFileConfinedToAny(target, listOf(openDir, secureDir))) {
+                runCatching { target.delete() }
+            }
+        }
+        secureDir.listFiles()?.filter { it.name.startsWith("${safeMatId}_") }?.forEach { it.delete() }
+        openDir.listFiles()?.filter { it.name.startsWith("${safeMatId}_") }?.forEach { it.delete() }
     }
 
     fun wipeAllOpenTempFiles(context: Context) {
@@ -910,6 +976,16 @@ object MediaStorageManager {
 
     fun openFileWithExternalApp(context: Context, file: File, mimeType: String) {
         try {
+            val allowedDirs = listOf(
+                getOpenCacheDir(context),
+                getSecureStreamDir(context),
+                File(context.cacheDir, CLOUD_CACHE_DIR),
+                File(context.cacheDir, "updates")
+            )
+            if (!AppSecurityGuard.isFileConfinedToAny(file, allowedDirs)) {
+                Toast.makeText(context, "Faili hili liko nje ya folda salama ya app.", Toast.LENGTH_LONG).show()
+                return
+            }
             val authority = "${context.packageName}.fileprovider"
             val contentUri = FileProvider.getUriForFile(context, authority, file)
             val resolvedMime = mimeType.ifBlank { inferMimeType(file.name, MaterialType.DOCUMENT) }
@@ -929,10 +1005,13 @@ object MediaStorageManager {
 
     fun openUrlInBrowser(context: Context, url: String) {
         try {
-            val normalized = if (!url.startsWith("http://") && !url.startsWith("https://")) {
-                "https://$url"
-            } else url
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
+            val trimmed = url.trim()
+            val normalized = if (!trimmed.contains("://")) "https://$trimmed" else trimmed
+            val validated = AppSecurityGuard.validateHttpsUrl(normalized).getOrElse { err ->
+                Toast.makeText(context, err.message ?: "Kiungo hiki kimezuiwa kwa usalama.", Toast.LENGTH_LONG).show()
+                return
+            }
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(validated)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)

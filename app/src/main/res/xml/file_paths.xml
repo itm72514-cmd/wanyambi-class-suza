@@ -2,6 +2,6 @@
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="secure_materials" path="secure_materials/" />
     <cache-path name="open_materials" path="open_materials/" />
-    <cache-path name="root_cache" path="." />
-    <files-path name="root_files" path="." />
+    <cache-path name="cloud_cache" path="cloud_cache/" />
+    <cache-path name="updates" path="updates/" />
 </paths>

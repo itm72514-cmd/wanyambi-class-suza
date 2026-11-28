@@ -34,44 +34,108 @@ object FcmNotificationManager {
     private val _unreadCount = MutableStateFlow(0)
     val unreadCount: StateFlow<Int> = _unreadCount.asStateFlow()
 
+    private var prefsContext: Context? = null
+    private const val PREFS_NAME = "wanyambi_fcm_notif_prefs"
+    private const val KEY_DELETED_IDS = "deleted_notif_ids"
+
+    private var pushEnabled: Boolean = true
+    private var allowNewMaterials: Boolean = true
+    private var allowMeetings: Boolean = true
+    private var allowGroupChats: Boolean = true
+
     init {
-        // Pre-seed initial sample notifications so students see notification center immediately
+        // Pre-seed initial notifications with realistic ages so users & admins can test cleanup
         seedSampleNotifications()
     }
 
+    fun bindContext(context: Context) {
+        prefsContext = context.applicationContext
+        val deletedIds = getPersistedDeletedIds()
+        if (deletedIds.isNotEmpty()) {
+            _notifications.value = _notifications.value.filterNot { it.id in deletedIds }
+            updateUnreadCount()
+        }
+    }
+
+    fun updateUserNotificationPreferences(
+        pushNotificationsEnabled: Boolean,
+        notifyNewMaterials: Boolean,
+        notifyUpcomingMeetings: Boolean,
+        notifyGroupChats: Boolean
+    ) {
+        pushEnabled = pushNotificationsEnabled
+        allowNewMaterials = notifyNewMaterials
+        allowMeetings = notifyUpcomingMeetings
+        allowGroupChats = notifyGroupChats
+    }
+
+    private fun shouldNotifyCategory(category: NotificationCategory): Boolean {
+        if (!pushEnabled) return false
+        return when (category) {
+            NotificationCategory.NEW_MATERIAL -> allowNewMaterials
+            NotificationCategory.UPCOMING_MEETING -> allowMeetings
+            NotificationCategory.GROUP_CHAT -> allowGroupChats
+            NotificationCategory.ANNOUNCEMENT, NotificationCategory.GENERAL -> true
+        }
+    }
+
+    private fun getPersistedDeletedIds(): Set<String> {
+        val ctx = prefsContext ?: return emptySet()
+        return runCatching {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_DELETED_IDS, emptySet())
+                ?.toSet() ?: emptySet()
+        }.getOrDefault(emptySet())
+    }
+
+    private fun persistDeletedIds(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val ctx = prefsContext ?: return
+        runCatching {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val updated = (prefs.getStringSet(KEY_DELETED_IDS, emptySet()) ?: emptySet()) + ids
+            prefs.edit().putStringSet(KEY_DELETED_IDS, updated).apply()
+        }
+    }
+
     private fun seedSampleNotifications() {
+        val now = System.currentTimeMillis()
+        val dayMs = 24L * 60L * 60L * 1000L
         val samples = listOf(
             PushNotificationPayload(
                 id = "notif_seed_1",
-                title = "Nyenzo Mpya ya Somo (CS 204)",
-                body = "Eng. Baraka amepakia Video mpya: 'Android Jetpack Compose Architecture' kwenye Muhula wa 2 (Y2S2).",
+                title = "Nyenzo Mpya ya Somo (AHP 101)",
+                body = "Idara ya Mifugo imepakia mwongozo wa Anatomia ya Mifugo kwenye Muhula wa 1 (Y1S1).",
                 category = NotificationCategory.NEW_MATERIAL,
-                targetId = "CS204",
-                targetSemesterId = "Y2S2",
-                timestamp = "Leo saa 09:15",
+                targetId = "AHP101",
+                targetSemesterId = "Y1S1",
+                timestamp = "Siku 2 zilizopita",
                 isRead = false,
-                senderName = "Eng. Baraka"
+                senderName = "Idara ya Mifugo",
+                createdAtEpochMs = now - (2L * dayMs)
             ),
             PushNotificationPayload(
                 id = "notif_seed_2",
                 title = "Mkutano wa Majadiliano Umeratibiwa!",
-                body = "Mkutano: 'Maandalizi ya Jaribio la CS' umeratibiwa na Peter Joseph (CR) kuanza Leo saa 11:00 Jioni kupitia Google Meet.",
+                body = "Kipindi cha Utambuzi wa Magonjwa ya Mifugo (Clinical Pathology) kimewekwa kwenye ratiba.",
                 category = NotificationCategory.UPCOMING_MEETING,
-                targetId = "meet1",
+                targetId = "meet_01",
                 targetSemesterId = "Y1S1",
-                timestamp = "Leo saa 08:30",
-                isRead = false,
-                senderName = "Peter Joseph (CR)"
+                timestamp = "Siku 5 zilizopita",
+                isRead = true,
+                senderName = "Dkt. Mwambingu",
+                createdAtEpochMs = now - (5L * dayMs)
             ),
             PushNotificationPayload(
                 id = "notif_seed_3",
-                title = "Tangazo Muhimu: Ratiba ya Mitihani",
-                body = "Msimamizi Mkuu: Mitihani ya Muhula itaanza rasmi tarehe 15. Pakua nothi na past papers zote mapema.",
+                title = "Tangazo la Zamani: Ratiba ya Maabara",
+                body = "Msimamizi Mkuu: Taarifa ya awali ya maabara iliyopita.",
                 category = NotificationCategory.ANNOUNCEMENT,
-                targetId = "ann1",
-                timestamp = "Jana",
+                targetId = "ann_old",
+                timestamp = "Siku 10 zilizopita",
                 isRead = true,
-                senderName = "Msimamizi Mkuu"
+                senderName = "Msimamizi Mkuu",
+                createdAtEpochMs = now - (10L * dayMs)
             )
         )
         _notifications.value = samples
@@ -245,6 +309,7 @@ object FcmNotificationManager {
     }
 
     private fun triggerLocalPushNotification(context: Context, payload: PushNotificationPayload) {
+        if (!shouldNotifyCategory(payload.category)) return
         AppFirebaseMessagingService.createNotificationChannel(context)
 
         val intent = Intent(context, MainActivity::class.java).apply {
@@ -291,7 +356,36 @@ object FcmNotificationManager {
         updateUnreadCount()
     }
 
+    fun deleteNotification(notificationId: String) {
+        persistDeletedIds(listOf(notificationId))
+        _notifications.value = _notifications.value.filterNot { it.id == notificationId }
+        updateUnreadCount()
+    }
+
+    fun deleteReadNotifications(): Int {
+        val toRemove = _notifications.value.filter { it.isRead }.map { it.id }
+        if (toRemove.isEmpty()) return 0
+        persistDeletedIds(toRemove)
+        val removedSet = toRemove.toSet()
+        _notifications.value = _notifications.value.filterNot { it.id in removedSet }
+        updateUnreadCount()
+        return toRemove.size
+    }
+
+    fun deleteOldNotifications(olderThanDays: Int): Int {
+        val cutoffEpochMs = System.currentTimeMillis() - (olderThanDays.coerceAtLeast(0).toLong() * 24L * 60L * 60L * 1000L)
+        val toRemove = _notifications.value.filter { it.createdAtEpochMs <= cutoffEpochMs }.map { it.id }
+        if (toRemove.isEmpty()) return 0
+        persistDeletedIds(toRemove)
+        val removedSet = toRemove.toSet()
+        _notifications.value = _notifications.value.filterNot { it.id in removedSet }
+        updateUnreadCount()
+        return toRemove.size
+    }
+
     fun clearAll() {
+        val allIds = _notifications.value.map { it.id }
+        persistDeletedIds(allIds)
         _notifications.value = emptyList()
         updateUnreadCount()
     }

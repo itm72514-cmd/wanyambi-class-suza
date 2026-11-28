@@ -154,4 +154,57 @@ class FcmNotificationManagerTest {
         assertEquals("Fatma Said (Student)", chatNotif.senderName)
         assertEquals(1, FcmNotificationManager.unreadCount.value)
     }
+
+    @Test
+    fun testDeleteNotificationAndDeleteReadNotifications() {
+        val now = System.currentTimeMillis()
+        val oldPayload = com.example.data.model.PushNotificationPayload(
+            id = "old_read_1",
+            title = "Tangazo la Zamani",
+            body = "Maelezo ya zamani",
+            category = NotificationCategory.ANNOUNCEMENT,
+            timestamp = "Siku 10 zilizopita",
+            isRead = true,
+            createdAtEpochMs = now - (10L * 24L * 60L * 60L * 1000L)
+        )
+        val recentUnread = com.example.data.model.PushNotificationPayload(
+            id = "recent_unread_1",
+            title = "Ujumbe Mpya",
+            body = "Maelezo mapya",
+            category = NotificationCategory.GENERAL,
+            timestamp = "Leo",
+            isRead = false,
+            createdAtEpochMs = now
+        )
+        val recentRead = com.example.data.model.PushNotificationPayload(
+            id = "recent_read_2",
+            title = "Ujumbe Uliosomwa",
+            body = "Maelezo yaliyosomwa",
+            category = NotificationCategory.GENERAL,
+            timestamp = "Leo",
+            isRead = true,
+            createdAtEpochMs = now
+        )
+        FcmNotificationManager.addReceivedNotification(oldPayload)
+        FcmNotificationManager.addReceivedNotification(recentUnread)
+        FcmNotificationManager.addReceivedNotification(recentRead)
+        assertEquals(3, FcmNotificationManager.notifications.value.size)
+
+        // Delete notifications older than 7 days
+        val oldDeletedCount = FcmNotificationManager.deleteOldNotifications(7)
+        assertEquals(1, oldDeletedCount)
+        assertFalse(FcmNotificationManager.notifications.value.any { it.id == "old_read_1" })
+
+        // Delete read notifications
+        val readDeletedCount = FcmNotificationManager.deleteReadNotifications()
+        assertEquals(1, readDeletedCount)
+        assertEquals(1, FcmNotificationManager.notifications.value.size)
+        assertEquals("recent_unread_1", FcmNotificationManager.notifications.value.first().id)
+
+        // Delete individual notification
+        FcmNotificationManager.deleteNotification("recent_unread_1")
+        assertTrue(FcmNotificationManager.notifications.value.isEmpty())
+        assertEquals(0, FcmNotificationManager.unreadCount.value)
+    }
 }
+

@@ -440,7 +440,7 @@ class FirestoreClassroomRepository(
         "date" to a.date,
         "isUrgent" to a.isUrgent,
         "author" to a.author,
-        "createdAtEpochMs" to System.currentTimeMillis()
+        "createdAtEpochMs" to a.createdAtEpochMs
     )
 
     fun announcementFromMap(id: String, data: Map<String, Any?>): Announcement = Announcement(
@@ -449,7 +449,8 @@ class FirestoreClassroomRepository(
         content = data["content"] as? String ?: "",
         date = data["date"] as? String ?: "Sasa hivi",
         isUrgent = data["isUrgent"] as? Boolean ?: false,
-        author = data["author"] as? String ?: "Msimamizi"
+        author = data["author"] as? String ?: "Msimamizi",
+        createdAtEpochMs = (data["createdAtEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
     )
 
     fun timetableToMap(slot: TimetableSlot): Map<String, Any?> = mapOf(

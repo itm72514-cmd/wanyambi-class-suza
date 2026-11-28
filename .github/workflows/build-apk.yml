@@ -3,6 +3,7 @@ name: Build Wanyambi Class APK
 on:
   push:
     branches: [ "main", "master" ]
+    tags: [ "v*" ]
   workflow_dispatch:
 
 jobs:
@@ -102,4 +103,34 @@ jobs:
             app/build/outputs/apk/release/app-release.apk
             app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: warn
+
+      - name: Prepare GitHub Release APK & SHA-256 Checksum
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: prepare_release
+        run: |
+          mkdir -p release-assets
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            APK_SRC="app/build/outputs/apk/release/app-release.apk"
+            APK_OUT="release-assets/WanyambiClass-${GITHUB_REF_NAME}-release.apk"
+          else
+            APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
+            APK_OUT="release-assets/WanyambiClass-${GITHUB_REF_NAME}-debug.apk"
+          fi
+          cp "$APK_SRC" "$APK_OUT"
+          SHA_HEX=$(sha256sum "$APK_OUT" | awk '{print $1}')
+          printf '%s  %s\n' "$SHA_HEX" "$(basename "$APK_OUT")" > "${APK_OUT}.sha256"
+          echo "apk_file=$(basename "$APK_OUT")" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA_HEX" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release for Direct In-App Updates
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          NOTES="Sasisho rasmi la Wanyambi Class ${TAG}.\n\nSHA-256: ${{ steps.prepare_release.outputs.sha256 }}"
+          gh release create "$TAG" release-assets/* \
+            --title "Wanyambi Class ${TAG}" \
+            --notes "$(printf '%b' "$NOTES")" \
+            || gh release upload "$TAG" release-assets/* --clobber
 

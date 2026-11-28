@@ -2,16 +2,22 @@ package com.example.ui
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.local.ClassroomDatabase
 import com.example.data.local.entity.StudyMaterialEntity
 import com.example.data.model.*
 import com.example.data.repository.ClassroomRepository
 import com.example.data.repository.FirestoreClassroomRepository
-import java.io.File
+import com.example.data.security.AppSecurityGuard
+import com.example.data.security.SecurityPostureReport
+import com.example.data.service.AppUpdateState
 import com.example.data.service.FcmNotificationManager
+import com.example.data.service.GitHubAppUpdateManager
 import com.example.data.sync.NetworkSyncMonitor
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -57,6 +63,13 @@ class ClassroomViewModel(
     val studentProfile = repository.studentProfile
     val uploadProgress = repository.uploadProgress
     val isUploading = repository.isUploading
+    val githubUpdateRepo = repository.githubUpdateRepo
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+
+    private val _securityPosture = MutableStateFlow<SecurityPostureReport?>(null)
+    val securityPosture: StateFlow<SecurityPostureReport?> = _securityPosture.asStateFlow()
 
     private var boundFirestoreRepository: FirestoreClassroomRepository? = null
 
@@ -84,6 +97,7 @@ class ClassroomViewModel(
 
         // Retrieve and initialize FCM push token
         repository.refreshFcmToken(context)
+        refreshSecurityPosture(context)
 
         if (networkSyncMonitor == null) {
             val monitor = NetworkSyncMonitor(context, viewModelScope)
@@ -636,6 +650,29 @@ class ClassroomViewModel(
         showNotification("Tangazo limefutwa.", false)
     }
 
+    fun deleteOldAnnouncements(olderThanDays: Int) {
+        val count = repository.deleteOldAnnouncements(olderThanDays)
+        val msg = if (count > 0) {
+            "Matangazo $count ya zamani (zaidi ya siku $olderThanDays) yamefutwa."
+        } else {
+            "Hakuna matangazo yaliyozidi siku $olderThanDays."
+        }
+        showNotification(msg, false)
+    }
+
+    fun clearAllAnnouncements() {
+        val count = repository.clearAllAnnouncements()
+        showNotification("Matangazo yote ($count) yamesafishwa.", false)
+    }
+
+    fun toggleAnnouncementUrgency(id: String, isUrgent: Boolean) {
+        repository.toggleAnnouncementUrgency(id, isUrgent)
+        showNotification(
+            if (isUrgent) "Tangazo limewekwa kama la dharura." else "Tangazo limeondolewa kwenye dharura.",
+            false
+        )
+    }
+
     // --- Timetable Editing Methods ---
 
     fun updateTimetableSlot(slot: TimetableSlot) {
@@ -741,21 +778,45 @@ class ClassroomViewModel(
         showNotification("Somo ${course?.code ?: courseId} limefutwa darasani.", false)
     }
 
+    fun getGateLockoutSeconds(scopeKey: String): Long {
+        return AppSecurityGuard.RateLimiter.checkStatus(scopeKey).remainingSeconds
+    }
+
     fun verifyAdminPin(enteredPin: String): Boolean {
         val role = currentUser.value?.role ?: return false
         if (!role.isAdmin) return false
-        val trimmed = enteredPin.trim()
-        val currentPin = adminPin.value.trim()
-        if (role == UserRole.SUPER_ADMIN) {
-            return currentPin.isEmpty() || trimmed == currentPin
+        val rateStatus = AppSecurityGuard.RateLimiter.checkStatus("admin_pin")
+        if (rateStatus.isLocked) {
+            showNotification("Majaribio mengi yameshindwa. Subiri sekunde ${rateStatus.remainingSeconds}.", true)
+            return false
         }
-        return currentPin.isNotEmpty() && trimmed == currentPin
+        val trimmed = enteredPin.trim()
+        val hasStoredPin = adminPin.value.isNotBlank() || repository.verifyAdminPin(trimmed)
+        val isMatch = if (role == UserRole.SUPER_ADMIN && !hasStoredPin) {
+            true
+        } else {
+            repository.verifyAdminPin(trimmed)
+        }
+        if (isMatch) {
+            AppSecurityGuard.RateLimiter.reset("admin_pin")
+        } else {
+            val nextStatus = AppSecurityGuard.RateLimiter.recordFailure("admin_pin")
+            if (nextStatus.isLocked) {
+                showNotification("PIN ya Admin imefungiwa kwa sekunde ${nextStatus.remainingSeconds}.", true)
+            }
+        }
+        return isMatch
     }
 
     fun updateAdminPin(newPin: String) {
-        if (newPin.isNotBlank()) {
-            repository.updateAdminPin(newPin)
-            showNotification("PIN mpya ya Admin imehifadhiwa salama!", false)
+        val trimmed = newPin.trim()
+        if (trimmed.length >= 4) {
+            repository.updateAdminPin(trimmed)
+            AppSecurityGuard.RateLimiter.reset("admin_pin")
+            AppSecurityGuard.RateLimiter.reset("private_pin")
+            showNotification("PIN mpya ya Admin imehifadhiwa salama (PBKDF2-SHA256)!", false)
+        } else if (trimmed.isNotBlank()) {
+            showNotification("PIN lazima iwe na angalau tarakimu 4.", true)
         }
     }
 
@@ -783,49 +844,82 @@ class ClassroomViewModel(
     }
 
     fun unlockSemester(semesterId: String, enteredCode: String): Boolean {
-        val trimmed = enteredCode.trim().uppercase()
-        val currentCode = classAccessCode.value.trim().uppercase()
+        val rateStatus = AppSecurityGuard.RateLimiter.checkStatus("gate_passcode")
+        if (rateStatus.isLocked) {
+            showNotification("Majaribio mengi yameshindwa. Subiri sekunde ${rateStatus.remainingSeconds}.", true)
+            return false
+        }
 
-        val isValid = currentCode.isNotEmpty() && trimmed == currentCode
-
+        val isValid = repository.verifyClassPasscode(enteredCode)
         if (isValid) {
+            AppSecurityGuard.RateLimiter.reset("gate_passcode")
             _unlockedSemesters.value = _unlockedSemesters.value + semesterId
             showNotification("Muhula $semesterId umefunguliwa kikamilifu!", false)
+            return true
+        }
+        AppSecurityGuard.RateLimiter.recordFailure("gate_passcode")
+        return false
+    }
+
+    fun unlockSemesterAsStaff(semesterId: String): Boolean {
+        val role = currentUser.value?.role
+        if (role?.isAdmin == true || role == UserRole.CR) {
+            _unlockedSemesters.value = _unlockedSemesters.value + semesterId
+            showNotification("Muhula $semesterId umefunguliwa kwa mamlaka ya uongozi.", false)
             return true
         }
         return false
     }
 
     fun unlockDiscussion(enteredCode: String): Boolean {
-        val trimmed = enteredCode.trim().uppercase()
-        val currentCode = classAccessCode.value.trim().uppercase()
+        val rateStatus = AppSecurityGuard.RateLimiter.checkStatus("gate_passcode")
+        if (rateStatus.isLocked) {
+            showNotification("Majaribio mengi yameshindwa. Subiri sekunde ${rateStatus.remainingSeconds}.", true)
+            return false
+        }
 
-        val isValid = currentCode.isNotEmpty() && trimmed == currentCode
-
+        val isValid = repository.verifyClassPasscode(enteredCode)
         if (isValid) {
+            AppSecurityGuard.RateLimiter.reset("gate_passcode")
             _isDiscussionUnlocked.value = true
             showNotification("Chumba cha majadiliano kimefunguliwa!", false)
+            return true
+        }
+        AppSecurityGuard.RateLimiter.recordFailure("gate_passcode")
+        return false
+    }
+
+    fun unlockDiscussionAsStaff(): Boolean {
+        val role = currentUser.value?.role
+        if (role?.isAdmin == true || role == UserRole.CR) {
+            _isDiscussionUnlocked.value = true
+            showNotification("Chumba cha majadiliano kimefunguliwa kwa mamlaka ya uongozi.", false)
             return true
         }
         return false
     }
 
     fun validatePrivateContentPin(enteredPin: String): Boolean {
-        val trimmed = enteredPin.trim()
-        val currentAdminPin = repository.adminPin.value.trim()
-
         if (currentUser.value?.role?.isAdmin == true) {
             _isPrivateContentUnlocked.value = true
+            AppSecurityGuard.RateLimiter.reset("private_pin")
             return true
         }
 
-        val isValid = trimmed.isNotEmpty() && currentAdminPin.isNotEmpty() && trimmed == currentAdminPin
+        val rateStatus = AppSecurityGuard.RateLimiter.checkStatus("private_pin")
+        if (rateStatus.isLocked) {
+            showNotification("PIN imefungiwa kwa sekunde ${rateStatus.remainingSeconds}.", true)
+            return false
+        }
 
+        val isValid = repository.verifyAdminPin(enteredPin)
         if (isValid) {
+            AppSecurityGuard.RateLimiter.reset("private_pin")
             _isPrivateContentUnlocked.value = true
             showNotification("Uthibitisho wa PIN umefaulu! Maudhui ya ndani yamefunguliwa.", false)
             return true
         }
+        AppSecurityGuard.RateLimiter.recordFailure("private_pin")
         return false
     }
 
@@ -850,6 +944,131 @@ class ClassroomViewModel(
             _isDiscussionUnlocked.value = true
             showNotification("Ulinzi wa PIN kwenye majadiliano umezimwa.", false)
         }
+    }
+
+    // --- Direct GitHub Releases Update & Security Posture Methods ---
+
+    fun refreshSecurityPosture(context: Context) {
+        _securityPosture.value = AppSecurityGuard.evaluateSecurityPosture(
+            context = context,
+            isEncryptedStorageReady = repository.isEncryptedStorageReady()
+        )
+    }
+
+    fun updateGitHubRepo(rawRepo: String, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+        val result = repository.updateGitHubRepo(rawRepo)
+        result.fold(
+            onSuccess = { normalized ->
+                val msg = "Chanzo cha sasisho la GitHub kimehifadhiwa: $normalized"
+                showNotification(msg, false)
+                onResult(true, msg)
+            },
+            onFailure = { err ->
+                val msg = err.message ?: "Imeshindikana kuhifadhi repository ya GitHub."
+                showNotification(msg, true)
+                onResult(false, msg)
+            }
+        )
+    }
+
+    fun checkForAppUpdate(silentIfConfigured: Boolean = false) {
+        val configuredRepo = githubUpdateRepo.value.trim()
+        if (configuredRepo.isBlank()) {
+            if (!silentIfConfigured) {
+                val msg = "Repository ya GitHub haijawekwa bado. Super Admin aiweke kwenye Mipangilio ya Usimamizi."
+                _updateState.value = AppUpdateState.Error(msg)
+                showNotification(msg, true)
+            }
+            return
+        }
+
+        if (!silentIfConfigured) {
+            _updateState.value = AppUpdateState.Checking
+        }
+
+        viewModelScope.launch {
+            val result = GitHubAppUpdateManager.checkForLatestRelease(
+                rawRepo = configuredRepo,
+                currentVersion = BuildConfig.VERSION_NAME
+            )
+            result.fold(
+                onSuccess = { release ->
+                    if (release.isUpdateAvailable) {
+                        _updateState.value = AppUpdateState.UpdateAvailable(release)
+                        if (!silentIfConfigured) {
+                            showNotification("Toleo jipya ${release.tagName} linapatikana kwenye GitHub!", false)
+                        }
+                    } else {
+                        _updateState.value = AppUpdateState.UpToDate(
+                            currentVersion = BuildConfig.VERSION_NAME,
+                            checkedAt = GitHubAppUpdateManager.currentTimestampLabel()
+                        )
+                        if (!silentIfConfigured) {
+                            showNotification("App yako iko toleo la hivi punde (${BuildConfig.VERSION_NAME}).", false)
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    if (!silentIfConfigured) {
+                        val msg = err.message ?: "Imeshindikana kukagua sasisho kwenye GitHub."
+                        _updateState.value = AppUpdateState.Error(msg)
+                        showNotification(msg, true)
+                    }
+                }
+            )
+        }
+    }
+
+    fun downloadAppUpdate(context: Context) {
+        val state = _updateState.value
+        val release = (state as? AppUpdateState.UpdateAvailable)?.release ?: return
+        val fileLabel = release.apkFileName ?: "WanyambiClass-${release.tagName}.apk"
+        _updateState.value = AppUpdateState.Downloading(0.05f, fileLabel)
+
+        viewModelScope.launch {
+            val res = GitHubAppUpdateManager.downloadAndVerifyReleaseApk(
+                context = context,
+                release = release,
+                onProgress = { progress ->
+                    _updateState.value = AppUpdateState.Downloading(progress, fileLabel)
+                }
+            )
+            res.fold(
+                onSuccess = { readyState ->
+                    _updateState.value = readyState
+                    showNotification("Sasisho limepakuliwa na kuthibitishwa! Unaweza kusakinisha sasa.", false)
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: "Upakuaji wa sasisho umeshindikana."
+                    _updateState.value = AppUpdateState.Error(msg)
+                    showNotification(msg, true)
+                }
+            )
+        }
+    }
+
+    fun openDownloadedUpdate(context: Context) {
+        val ready = _updateState.value as? AppUpdateState.DownloadReady ?: return
+        val file = ready.localCacheFile
+        val opened = file != null && GitHubAppUpdateManager.openDownloadedApkForUserReview(context, file)
+        if (!opened) {
+            val browserOpened = GitHubAppUpdateManager.openGitHubReleaseInBrowser(context, ready.releasePageUrl)
+            if (browserOpened) {
+                showNotification("APK imehifadhiwa kwenye Downloads/WanyambiClass. Gusa kwenye Files au kivinjari kusakinisha.", false)
+            } else {
+                showNotification("Faili iko kwenye ${ready.savedLocationMessage}. Fungua Files ili kusakinisha.", false)
+            }
+        }
+    }
+
+    fun openUpdateReleaseInBrowser(context: Context, releaseUrl: String) {
+        if (!GitHubAppUpdateManager.openGitHubReleaseInBrowser(context, releaseUrl)) {
+            showNotification("Anwani ya GitHub si halali.", true)
+        }
+    }
+
+    fun clearAppUpdateState() {
+        _updateState.value = AppUpdateState.Idle
     }
 
     // --- Room Database Material Insertion ---
@@ -903,7 +1122,7 @@ class ClassroomViewModel(
             try {
                 ClassroomDatabase.getInstance(context).academicHierarchyDao().insertMaterial(entity)
             } catch (e: Exception) {
-                e.printStackTrace()
+                Log.w("ClassroomViewModel", "Room insert skipped: ${e.message}")
             }
 
             // Sync with in-memory repository to guarantee instant reactive UI updates and dispatch FCM push
@@ -941,6 +1160,27 @@ class ClassroomViewModel(
     fun markAllNotificationsRead() {
         repository.markAllNotificationsRead()
         showNotification("Arifa zote zimetiwa alama ya kusomwa.", false)
+    }
+
+    fun deleteNotification(id: String) {
+        repository.deleteNotification(id)
+        showNotification("Arifa imefutwa.", false)
+    }
+
+    fun deleteReadNotifications() {
+        val count = repository.deleteReadNotifications()
+        val msg = if (count > 0) "Arifa $count zilizosomwa zimefutwa." else "Hakuna arifa zilizosomwa za kufuta."
+        showNotification(msg, false)
+    }
+
+    fun deleteOldNotifications(olderThanDays: Int) {
+        val count = repository.deleteOldNotifications(olderThanDays)
+        val msg = if (count > 0) {
+            "Arifa $count za zamani (zaidi ya siku $olderThanDays) zimefutwa."
+        } else {
+            "Hakuna arifa zilizozidi siku $olderThanDays."
+        }
+        showNotification(msg, false)
     }
 
     fun clearAllNotifications() {

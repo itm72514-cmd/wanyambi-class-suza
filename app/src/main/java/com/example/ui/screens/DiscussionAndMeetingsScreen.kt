@@ -1,14 +1,18 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaRecorder
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -34,22 +38,27 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.model.*
 import com.example.data.repository.MediaStorageManager
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun DiscussionAndMeetingsScreen(
     viewModel: ClassroomViewModel,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenOwnProfile: (() -> Unit)? = null
 ) {
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Chat, 1 = Meetings, 2 = Transcripts
     val messages by viewModel.chatMessages.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
     val currentUser by viewModel.currentUser.collectAsState()
+    val studentProfile by viewModel.studentProfile.collectAsState()
     val students by viewModel.students.collectAsState()
     val transcripts by viewModel.transcripts.collectAsState()
 
@@ -163,6 +172,9 @@ fun DiscussionAndMeetingsScreen(
                     activeMembersCount = students.count { it.status == StudentStatus.ACTIVE } + 1,
                     isUploading = isUploading,
                     uploadProgress = uploadProgress ?: 0f,
+                    students = students,
+                    currentStudentProfile = studentProfile,
+                    onOpenOwnProfile = onOpenOwnProfile,
                     onSendMessage = { text, attType, attTitle ->
                         viewModel.sendChatMessage(text, attType, attTitle, context)
                     },
@@ -219,7 +231,10 @@ fun WhatsAppStyleChatView(
     uploadProgress: Float = 0f,
     onUploadAndSendFile: ((Uri, String) -> Unit)? = null,
     onDeleteMessage: ((String) -> Unit)? = null,
-    onReportMessage: ((String) -> Unit)? = null
+    onReportMessage: ((String) -> Unit)? = null,
+    students: List<StudentMember> = emptyList(),
+    currentStudentProfile: StudentProfile? = null,
+    onOpenOwnProfile: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var textInput by remember { mutableStateOf("") }
@@ -228,44 +243,182 @@ fun WhatsAppStyleChatView(
     var pendingFileName by remember { mutableStateOf("") }
     var pendingFileType by remember { mutableStateOf<MaterialType?>(null) }
     var viewingChatVideoUrl by remember { mutableStateOf<ChatMessage?>(null) }
+    var inspectedMember by remember { mutableStateOf<ChatMemberPreviewInfo?>(null) }
+
+    fun resolveMemberPreview(
+        senderId: String,
+        senderName: String,
+        senderRole: UserRole,
+        isMe: Boolean
+    ): ChatMemberPreviewInfo {
+        if (isMe && currentUser != null) {
+            return ChatMemberPreviewInfo(
+                id = currentUser.id,
+                name = currentStudentProfile?.name?.ifBlank { currentUser.name } ?: currentUser.name,
+                role = currentUser.role,
+                regNumber = currentStudentProfile?.regNumber?.ifBlank { currentUser.regNumber } ?: currentUser.regNumber,
+                year = currentStudentProfile?.academicYear ?: 1,
+                bio = currentStudentProfile?.bio?.ifBlank { currentUser.bio } ?: currentUser.bio,
+                specialization = currentStudentProfile?.specialization?.ifBlank { currentUser.specialization } ?: currentUser.specialization,
+                email = currentStudentProfile?.email?.ifBlank { currentUser.email } ?: currentUser.email,
+                phone = currentStudentProfile?.phone?.ifBlank { currentUser.phone } ?: currentUser.phone,
+                avatarId = currentStudentProfile?.avatarId ?: currentUser.avatarId,
+                profilePhotoUri = currentStudentProfile?.profilePhotoUri ?: currentUser.profilePhotoUri,
+                isCurrentUser = true,
+                showPhone = currentStudentProfile?.showPhoneInProfile ?: false,
+                showEmail = currentStudentProfile?.showEmailInProfile ?: true
+            )
+        }
+        val matched = students.firstOrNull {
+            (senderId.isNotBlank() && it.id == senderId) || it.name.equals(senderName, ignoreCase = true)
+        }
+        return ChatMemberPreviewInfo(
+            id = matched?.id ?: senderId,
+            name = matched?.name ?: senderName,
+            role = matched?.role ?: senderRole,
+            regNumber = matched?.regNumber.orEmpty(),
+            year = matched?.year ?: 1,
+            bio = matched?.bio.orEmpty(),
+            specialization = matched?.specialization.orEmpty(),
+            email = matched?.email.orEmpty(),
+            phone = matched?.phone.orEmpty(),
+            avatarId = matched?.avatarId ?: "avatar_cow",
+            profilePhotoUri = matched?.profilePhotoUri,
+            isCurrentUser = false,
+            showPhone = matched?.showPhoneInProfile ?: false,
+            showEmail = matched?.showEmailInProfile ?: true
+        )
+    }
+
+    // Voice note recording state
+    var isRecordingVoice by remember { mutableStateOf(false) }
+    var activeRecorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var activeRecordFile by remember { mutableStateOf<File?>(null) }
+    var recordStartTimeMs by remember { mutableLongStateOf(0L) }
+    var recordElapsedMs by remember { mutableLongStateOf(0L) }
+    var amplitudeHistory by remember { mutableStateOf(List(16) { 0.15f }) }
+
+    fun startVoiceRecordingNow() {
+        stopAndReleaseRecorder(activeRecorder)
+        activeRecorder = null
+        runCatching {
+            val (rec, outFile) = createAndStartVoiceRecorder(context)
+            activeRecorder = rec
+            activeRecordFile = outFile
+            recordStartTimeMs = System.currentTimeMillis()
+            recordElapsedMs = 0L
+            amplitudeHistory = List(16) { 0.15f }
+            showAttachmentMenu = false
+            isRecordingVoice = true
+        }.onFailure { err ->
+            stopAndReleaseRecorder(activeRecorder)
+            activeRecorder = null
+            activeRecordFile?.delete()
+            activeRecordFile = null
+            isRecordingVoice = false
+            Toast.makeText(
+                context,
+                "Imeshindikana kuanza kurekodi sauti: ${err.localizedMessage ?: "Jaribu tena"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        stopAndReleaseRecorder(activeRecorder)
+        activeRecorder = null
+        activeRecordFile?.let { runCatching { it.delete() } }
+        activeRecordFile = null
+        isRecordingVoice = false
+        recordElapsedMs = 0L
+    }
+
+    fun stopAndSendVoiceRecording() {
+        val recorder = activeRecorder
+        val recordFile = activeRecordFile
+        activeRecorder = null
+        activeRecordFile = null
+        isRecordingVoice = false
+        recordElapsedMs = 0L
+
+        stopAndReleaseRecorder(recorder)
+
+        if (recordFile == null || !recordFile.exists() || recordFile.length() < 512L) {
+            runCatching { recordFile?.delete() }
+            Toast.makeText(context, "Rekodi ya sauti ni fupi sana, tafadhali rekodi tena.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        if (recordFile.length() > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
+            runCatching { recordFile.delete() }
+            Toast.makeText(context, "Rekodi ya sauti imezidi 12 MB.", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        if (onUploadAndSendFile != null) {
+            onUploadAndSendFile(Uri.fromFile(recordFile), "")
+        } else {
+            runCatching { recordFile.delete() }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            stopAndReleaseRecorder(activeRecorder)
+            activeRecorder = null
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        while (isRecordingVoice) {
+            recordElapsedMs = (System.currentTimeMillis() - recordStartTimeMs).coerceAtLeast(0L)
+            val amp = runCatching { activeRecorder?.maxAmplitude ?: 0 }.getOrDefault(0)
+            val normalized = (amp.toFloat() / 16000f).coerceIn(0.14f, 1f)
+            amplitudeHistory = amplitudeHistory.drop(1) + normalized
+            delay(120L)
+        }
+    }
+
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceRecordingNow()
+        } else {
+            Toast.makeText(
+                context,
+                "Ruhusa ya kipaza sauti (Microphone) inahitajika ili kurekodi ujumbe wa sauti.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    val handlePickedUri: (Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            val info = MediaStorageManager.inspectUri(context, uri)
+            if (!info.mimeType.startsWith("image/", true) && info.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
+                Toast.makeText(
+                    context,
+                    "Faili ni kubwa (${info.sizeMb} MB). Kwa wingu la bure kwenye chat, tumia faili chini ya 12 MB au weka kiungo.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                pendingFileUri = uri
+                pendingFileName = info.fileName
+                pendingFileType = info.detectedType
+            }
+        }
+    }
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val info = MediaStorageManager.inspectUri(context, uri)
-            if (!info.mimeType.startsWith("image/", true) && info.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
-                Toast.makeText(
-                    context,
-                    "Faili ni kubwa (${info.sizeMb} MB). Kwa wingu la bure kwenye chat, tumia faili chini ya 12 MB au weka kiungo.",
-                    Toast.LENGTH_LONG
-                ).show()
-            } else {
-                pendingFileUri = uri
-                pendingFileName = info.fileName
-                pendingFileType = info.detectedType
-            }
-        }
-    }
+        contract = ActivityResultContracts.PickVisualMedia(),
+        onResult = handlePickedUri
+    )
 
     val documentPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            val info = MediaStorageManager.inspectUri(context, uri)
-            if (!info.mimeType.startsWith("image/", true) && info.sizeBytes > MediaStorageManager.MAX_FIRESTORE_CLOUD_BYTES) {
-                Toast.makeText(
-                    context,
-                    "Faili ni kubwa (${info.sizeMb} MB). Kwa wingu la bure kwenye chat, tumia faili chini ya 12 MB au weka kiungo.",
-                    Toast.LENGTH_LONG
-                ).show()
-            } else {
-                pendingFileUri = uri
-                pendingFileName = info.fileName
-                pendingFileType = info.detectedType
-            }
-        }
-    }
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = handlePickedUri
+    )
 
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -286,7 +439,7 @@ fun WhatsAppStyleChatView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
@@ -297,27 +450,69 @@ fun WhatsAppStyleChatView(
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "$activeMembersCount Wanafunzi & Admin Wapo Mtandaoni",
+                    text = "$activeMembersCount Wapo Mtandaoni",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.SemiBold,
                         color = TextSecondaryDark
-                    )
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
-                Spacer(modifier = Modifier.weight(1f))
-
-                Surface(
-                    color = IndigoContainer,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = "Majadiliano ya Masomo",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = IndigoPrimary,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                if (currentUser != null) {
+                    val ownPreview = resolveMemberPreview(
+                        senderId = currentUser.id,
+                        senderName = currentUser.name,
+                        senderRole = currentUser.role,
+                        isMe = true
                     )
+                    Surface(
+                        color = IndigoContainer,
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable { inspectedMember = ownPreview }
+                            .testTag("chat_own_profile_chip")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp)
+                        ) {
+                            UserProfileAvatar(
+                                name = ownPreview.name,
+                                role = ownPreview.role,
+                                profilePhotoUri = ownPreview.profilePhotoUri,
+                                avatarId = ownPreview.avatarId,
+                                size = 26.dp,
+                                borderColor = IndigoPrimary.copy(alpha = 0.4f)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "${ownPreview.name.substringBefore(" ")} • Wasifu",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    color = IndigoPrimary,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = IndigoContainer,
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text(
+                            text = "Majadiliano ya Masomo",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = IndigoPrimary,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
                 }
             }
         }
@@ -332,13 +527,63 @@ fun WhatsAppStyleChatView(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
+            if (messages.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = SurfaceLight,
+                            shape = RoundedCornerShape(16.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.widthIn(max = 320.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Forum,
+                                    contentDescription = null,
+                                    tint = EmeraldAccent,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                Text(
+                                    text = "Mazungumzo ya Darasa",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimaryDark
+                                    )
+                                )
+                                Text(
+                                    text = "Andika ujumbe, rekodi sauti (Voice Note), au ingiza picha, video, sauti na nyaraka chini.",
+                                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             items(messages, key = { it.id }) { message ->
                 val isMe = currentUser != null && (message.senderId == currentUser.id || message.senderName == currentUser.name)
                 val canDelete = isMe || currentUser?.role?.isAdmin == true
+                val senderProfile = resolveMemberPreview(
+                    senderId = message.senderId,
+                    senderName = message.senderName,
+                    senderRole = message.senderRole,
+                    isMe = isMe
+                )
                 ChatBubble(
                     message = message,
                     isMe = isMe,
                     canDelete = canDelete,
+                    senderProfile = senderProfile,
+                    onClickProfile = { inspectedMember = senderProfile },
                     onDelete = { onDeleteMessage?.invoke(message.id) },
                     onReport = { onReportMessage?.invoke(message.id) },
                     onOpenAttachment = { msg ->
@@ -425,139 +670,223 @@ fun WhatsAppStyleChatView(
                         tint = EmeraldAccent
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Tayari kutuma: $pendingFileName",
-                        style = MaterialTheme.typography.labelMedium.copy(color = EmeraldAccent, fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = { pendingFileUri = null; pendingFileName = ""; pendingFileType = null }) {
-                        Icon(Icons.Default.Close, contentDescription = "Ondoa", tint = EmeraldAccent)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = pendingFileName,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = EmeraldAccent,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Ongeza ujumbe (hiari) kisha gusa Tuma",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                color = TextSecondaryDark,
+                                fontSize = 10.sp
+                            )
+                        )
+                    }
+                    IconButton(
+                        onClick = { pendingFileUri = null; pendingFileName = ""; pendingFileType = null },
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Ondoa faili", tint = EmeraldAccent)
                     }
                 }
             }
         }
 
-        // Bottom Input Row (WhatsApp bar)
+        // WhatsApp-style Attachment Grid (Picha, Video, Sauti, Nyaraka)
+        WhatsAppAttachmentPanel(
+            visible = showAttachmentMenu && !isRecordingVoice,
+            onPickPhoto = {
+                showAttachmentMenu = false
+                mediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
+            onPickVideo = {
+                showAttachmentMenu = false
+                mediaPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            },
+            onPickAudio = {
+                showAttachmentMenu = false
+                documentPickerLauncher.launch(arrayOf("audio/*"))
+            },
+            onPickDocument = {
+                showAttachmentMenu = false
+                documentPickerLauncher.launch(
+                    arrayOf(
+                        "application/pdf",
+                        "application/msword",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/vnd.ms-powerpoint",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "application/vnd.ms-excel",
+                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "text/plain",
+                        "*/*"
+                    )
+                )
+            },
+            onDismiss = { showAttachmentMenu = false }
+        )
+
+        // Bottom Input Row (WhatsApp style: Attachment + Message Field + Quick Photo + Mic/Send FAB)
         Surface(
             color = SurfaceLight,
             shadowElevation = 8.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Attachments button (+) opening real Android file/media pickers
-                Box {
-                    IconButton(
-                        onClick = { showAttachmentMenu = true },
-                        enabled = !isUploading,
-                        modifier = Modifier.testTag("chat_attachment_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AttachFile,
-                            contentDescription = "Ambatanisha faili",
-                            tint = IndigoPrimary
-                        )
-                    }
-
-                    DropdownMenu(
-                        expanded = showAttachmentMenu,
-                        onDismissRequest = { showAttachmentMenu = false }
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text("Picha au Video (Gallery)") },
-                            leadingIcon = { Icon(Icons.Default.PermMedia, contentDescription = null, tint = IndigoAccent) },
-                            onClick = {
-                                showAttachmentMenu = false
-                                mediaPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                )
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Sauti / Audio (MP3, Voice)") },
-                            leadingIcon = { Icon(Icons.Default.GraphicEq, contentDescription = null, tint = IndigoPrimary) },
-                            onClick = {
-                                showAttachmentMenu = false
-                                documentPickerLauncher.launch(arrayOf("audio/*"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Nyaraka / PDF / Nothi") },
-                            leadingIcon = { Icon(Icons.Default.Description, contentDescription = null, tint = EmeraldAccent) },
-                            onClick = {
-                                showAttachmentMenu = false
-                                documentPickerLauncher.launch(
-                                    arrayOf(
-                                        "application/pdf",
-                                        "application/msword",
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                        "application/vnd.ms-powerpoint",
-                                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                                        "text/plain",
-                                        "*/*"
-                                    )
-                                )
-                            }
-                        )
-                    }
-                }
-
-                // Text field
-                OutlinedTextField(
-                    value = textInput,
-                    onValueChange = { textInput = it },
-                    placeholder = { Text("Andika ujumbe wa darasa hapa...") },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IndigoPrimary,
-                        unfocusedBorderColor = SurfaceVariantLight
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("chat_message_input")
+            if (isRecordingVoice) {
+                WhatsAppVoiceRecordingBar(
+                    elapsedMillis = recordElapsedMs,
+                    amplitudeLevels = amplitudeHistory,
+                    onCancel = { cancelVoiceRecording() },
+                    onStopAndSend = { stopAndSendVoiceRecording() }
                 )
+            } else {
+                val canSend = textInput.isNotBlank() || pendingFileUri != null
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    // Rounded Message Composer Pill
+                    Surface(
+                        color = BackgroundLight,
+                        shape = RoundedCornerShape(26.dp),
+                        border = BorderStroke(1.dp, SurfaceVariantLight),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { showAttachmentMenu = !showAttachmentMenu },
+                                enabled = !isUploading,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("chat_attachment_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (showAttachmentMenu) Icons.Default.Close else Icons.Default.AttachFile,
+                                    contentDescription = "Ingiza faili au media",
+                                    tint = if (showAttachmentMenu) RoseAccent else IndigoPrimary
+                                )
+                            }
 
-                Spacer(modifier = Modifier.width(6.dp))
+                            TextField(
+                                value = textInput,
+                                onValueChange = {
+                                    textInput = it
+                                    if (showAttachmentMenu) showAttachmentMenu = false
+                                },
+                                placeholder = {
+                                    Text(
+                                        text = if (pendingFileUri != null) "Andika maelezo ya faili..." else "Andika ujumbe...",
+                                        color = TextMutedDark,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                maxLines = 4,
+                                colors = TextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedIndicatorColor = Color.Transparent,
+                                    unfocusedIndicatorColor = Color.Transparent,
+                                    disabledIndicatorColor = Color.Transparent,
+                                    focusedTextColor = TextPrimaryDark,
+                                    unfocusedTextColor = TextPrimaryDark
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("chat_message_input")
+                            )
 
-                // Send button
-                FloatingActionButton(
-                    onClick = {
-                        if (isUploading) return@FloatingActionButton
-                        val pickedUri = pendingFileUri
-                        if (pickedUri != null && onUploadAndSendFile != null) {
-                            val caption = textInput.trim()
-                            textInput = ""
-                            pendingFileUri = null
-                            pendingFileName = ""
-                            pendingFileType = null
-                            onUploadAndSendFile(pickedUri, caption)
-                        } else if (textInput.isNotBlank()) {
-                            onSendMessage(textInput.trim(), null, null)
-                            textInput = ""
-                            coroutineScope.launch {
-                                listState.animateScrollToItem(messages.size)
+                            if (textInput.isBlank() && pendingFileUri == null) {
+                                IconButton(
+                                    onClick = {
+                                        showAttachmentMenu = false
+                                        mediaPickerLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    enabled = !isUploading,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("chat_quick_photo_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhotoCamera,
+                                        contentDescription = "Chagua picha haraka",
+                                        tint = TextSecondaryDark,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                             }
                         }
-                    },
-                    containerColor = EmeraldAccent,
-                    contentColor = Color.White,
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .testTag("chat_send_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = "Tuma",
-                        modifier = Modifier.size(20.dp)
-                    )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    // Dynamic Send / Voice Mic FAB (WhatsApp pattern)
+                    FloatingActionButton(
+                        onClick = {
+                            if (isUploading) return@FloatingActionButton
+                            if (canSend) {
+                                val pickedUri = pendingFileUri
+                                if (pickedUri != null && onUploadAndSendFile != null) {
+                                    val caption = textInput.trim()
+                                    textInput = ""
+                                    pendingFileUri = null
+                                    pendingFileName = ""
+                                    pendingFileType = null
+                                    showAttachmentMenu = false
+                                    onUploadAndSendFile(pickedUri, caption)
+                                } else if (textInput.isNotBlank()) {
+                                    onSendMessage(textInput.trim(), null, null)
+                                    textInput = ""
+                                    showAttachmentMenu = false
+                                    coroutineScope.launch {
+                                        listState.animateScrollToItem(messages.size)
+                                    }
+                                }
+                            } else {
+                                val hasPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasPerm) {
+                                    startVoiceRecordingNow()
+                                } else {
+                                    recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            }
+                        },
+                        containerColor = if (isUploading) TextMutedDark else EmeraldAccent,
+                        contentColor = Color.White,
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag(if (canSend) "chat_send_button" else "chat_voice_record_button")
+                    ) {
+                        Icon(
+                            imageVector = if (canSend) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+                            contentDescription = if (canSend) "Tuma ujumbe" else "Rekodi sauti",
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             }
         }
@@ -584,6 +913,14 @@ fun WhatsAppStyleChatView(
             userEmail = currentUser?.email.orEmpty()
         )
     }
+
+    inspectedMember?.let { member ->
+        ChatMemberProfileDialog(
+            member = member,
+            onEditOwnProfile = onOpenOwnProfile,
+            onDismiss = { inspectedMember = null }
+        )
+    }
 }
 
 @Composable
@@ -591,6 +928,8 @@ fun ChatBubble(
     message: ChatMessage,
     isMe: Boolean,
     canDelete: Boolean = false,
+    senderProfile: ChatMemberPreviewInfo? = null,
+    onClickProfile: () -> Unit = {},
     onDelete: () -> Unit = {},
     onReport: () -> Unit = {},
     onOpenAttachment: (ChatMessage) -> Unit = {}
@@ -606,27 +945,17 @@ fun ChatBubble(
             horizontalArrangement = if (isMe) Arrangement.End else Arrangement.Start
         ) {
             if (!isMe) {
-                // Sender Avatar
-                Box(
+                UserProfileAvatar(
+                    name = senderProfile?.name ?: message.senderName,
+                    role = senderProfile?.role ?: message.senderRole,
+                    profilePhotoUri = senderProfile?.profilePhotoUri,
+                    avatarId = senderProfile?.avatarId ?: "avatar_cow",
+                    size = 34.dp,
                     modifier = Modifier
-                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(
-                            when (message.senderRole) {
-                                UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.CO_ADMIN -> AmberGold
-                                UserRole.CR -> IndigoPrimary
-                                UserRole.STUDENT -> EmeraldAccent
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = message.senderName.take(1),
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                        .clickable { onClickProfile() }
+                        .testTag("chat_sender_avatar_${message.id}")
+                )
                 Spacer(modifier = Modifier.width(6.dp))
             }
 
@@ -639,7 +968,7 @@ fun ChatBubble(
                     bottomEnd = if (isMe) 2.dp else 16.dp
                 ),
                 shadowElevation = 1.dp,
-                modifier = Modifier.widthIn(max = 290.dp)
+                modifier = Modifier.widthIn(max = 282.dp)
             ) {
                 Column(modifier = Modifier.padding(10.dp)) {
                     Row(
@@ -650,10 +979,13 @@ fun ChatBubble(
                         if (!isMe) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onClickProfile() }
                             ) {
                                 Text(
-                                    text = message.senderName,
+                                    text = senderProfile?.name ?: message.senderName,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = when (message.senderRole) {
@@ -694,7 +1026,23 @@ fun ChatBubble(
                                 }
                             }
                         } else {
-                            Spacer(modifier = Modifier.weight(1f))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onClickProfile() }
+                            ) {
+                                Text(
+                                    text = "${senderProfile?.name?.substringBefore(" ") ?: "Wewe"} (Wewe)",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldAccent
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         Box {
@@ -737,91 +1085,99 @@ fun ChatBubble(
                         }
                     }
 
-                    // Attached Material preview if any (real image thumbnail or clickable file card)
+                    // Attached Material preview (inline Voice Note player, Image thumbnail, or clickable Video/Doc card)
                     if (message.attachmentType != null) {
-                        if (message.attachmentType == MaterialType.PHOTO && !message.attachmentUrl.isNullOrBlank()) {
-                            val bubbleContext = androidx.compose.ui.platform.LocalContext.current
-                            val chatImageModel by produceState<Any?>(
-                                initialValue = message.attachmentUrl.takeIf {
-                                    !it.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
-                                },
-                                key1 = message.id,
-                                key2 = message.attachmentUrl
-                            ) {
-                                val rawUrl = message.attachmentUrl
-                                value = if (rawUrl.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)) {
-                                    MediaStorageManager.resolveCloudUriToLocalFile(
-                                        context = bubbleContext,
-                                        cloudUrl = rawUrl,
-                                        fileNameHint = message.attachmentTitle ?: "${message.id}.jpg"
-                                    )
-                                } else rawUrl
-                            }
-                            if (chatImageModel != null) {
-                                AsyncImage(
-                                    model = chatImageModel,
-                                    contentDescription = message.attachmentTitle ?: "Picha",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(160.dp)
-                                        .padding(vertical = 4.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { onOpenAttachment(message) }
-                                )
-                            }
-                        }
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.06f),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 6.dp)
-                                .clickable { onOpenAttachment(message) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = when (message.attachmentType) {
-                                        MaterialType.VIDEO -> Icons.Default.PlayCircle
-                                        MaterialType.AUDIO -> Icons.Default.GraphicEq
-                                        MaterialType.PHOTO -> Icons.Default.Image
-                                        else -> Icons.Default.Description
+                        if (message.attachmentType == MaterialType.AUDIO && !message.attachmentUrl.isNullOrBlank()) {
+                            WhatsAppVoiceNotePlayer(
+                                message = message,
+                                isMe = isMe,
+                                onOpenFullPlayer = onOpenAttachment
+                            )
+                        } else {
+                            if (message.attachmentType == MaterialType.PHOTO && !message.attachmentUrl.isNullOrBlank()) {
+                                val bubbleContext = androidx.compose.ui.platform.LocalContext.current
+                                val chatImageModel by produceState<Any?>(
+                                    initialValue = message.attachmentUrl.takeIf {
+                                        !it.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
                                     },
-                                    contentDescription = null,
-                                    tint = IndigoPrimary,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = message.attachmentTitle ?: "Kiambatisho cha Somo",
-                                        style = MaterialTheme.typography.labelSmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = TextPrimaryDark
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (!message.attachmentUrl.isNullOrBlank()) {
-                                        Text(
-                                            text = "Gusa hapa kufungua",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                color = IndigoPrimary,
-                                                fontSize = 9.sp
-                                            )
+                                    key1 = message.id,
+                                    key2 = message.attachmentUrl
+                                ) {
+                                    val rawUrl = message.attachmentUrl
+                                    value = if (rawUrl.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)) {
+                                        MediaStorageManager.resolveCloudUriToLocalFile(
+                                            context = bubbleContext,
+                                            cloudUrl = rawUrl,
+                                            fileNameHint = message.attachmentTitle ?: "${message.id}.jpg"
                                         )
-                                    }
+                                    } else rawUrl
                                 }
-                                if (!message.attachmentUrl.isNullOrBlank()) {
+                                if (chatImageModel != null) {
+                                    AsyncImage(
+                                        model = chatImageModel,
+                                        contentDescription = message.attachmentTitle ?: "Picha",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(160.dp)
+                                            .padding(vertical = 4.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .clickable { onOpenAttachment(message) }
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.06f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp)
+                                    .clickable { onOpenAttachment(message) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Default.OpenInNew,
+                                        imageVector = when (message.attachmentType) {
+                                            MaterialType.VIDEO -> Icons.Default.PlayCircle
+                                            MaterialType.AUDIO -> Icons.Default.GraphicEq
+                                            MaterialType.PHOTO -> Icons.Default.Image
+                                            else -> Icons.Default.Description
+                                        },
                                         contentDescription = null,
                                         tint = IndigoPrimary,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = message.attachmentTitle ?: "Kiambatisho cha Somo",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = TextPrimaryDark
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (!message.attachmentUrl.isNullOrBlank()) {
+                                            Text(
+                                                text = if (message.attachmentType == MaterialType.VIDEO) "Gusa kucheza video" else "Gusa hapa kufungua",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    color = IndigoPrimary,
+                                                    fontSize = 9.sp
+                                                )
+                                            )
+                                        }
+                                    }
+                                    if (!message.attachmentUrl.isNullOrBlank()) {
+                                        Icon(
+                                            imageVector = Icons.Default.OpenInNew,
+                                            contentDescription = null,
+                                            tint = IndigoPrimary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -845,6 +1201,22 @@ fun ChatBubble(
                         modifier = Modifier.align(Alignment.End)
                     )
                 }
+            }
+
+            if (isMe) {
+                Spacer(modifier = Modifier.width(6.dp))
+                UserProfileAvatar(
+                    name = senderProfile?.name ?: message.senderName,
+                    role = senderProfile?.role ?: message.senderRole,
+                    profilePhotoUri = senderProfile?.profilePhotoUri,
+                    avatarId = senderProfile?.avatarId ?: "avatar_cow",
+                    size = 28.dp,
+                    borderColor = EmeraldAccent.copy(alpha = 0.4f),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable { onClickProfile() }
+                        .testTag("chat_self_avatar_${message.id}")
+                )
             }
         }
     }

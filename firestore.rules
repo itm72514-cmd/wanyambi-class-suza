@@ -62,6 +62,21 @@ service cloud.firestore {
         && (!('device' in request.auth.token) || request.auth.token.device == get(userDoc()).data.device_id);
     }
 
+    function validSelfProfileFields() {
+      return (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 120))
+        && (!('bio' in request.resource.data) || (request.resource.data.bio is string && request.resource.data.bio.size() <= 300))
+        && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 30))
+        && (!('specialization' in request.resource.data) || (request.resource.data.specialization is string && request.resource.data.specialization.size() <= 120))
+        && (!('profile_photo_uri' in request.resource.data)
+          || request.resource.data.profile_photo_uri == null
+          || (request.resource.data.profile_photo_uri is string && (
+            request.resource.data.profile_photo_uri == ''
+            || request.resource.data.profile_photo_uri.matches('^https://.*')
+            || request.resource.data.profile_photo_uri.matches('^firestore://cloud_files/.*')
+            || request.resource.data.profile_photo_uri.matches('^avatar_[a-zA-Z0-9_]+$')
+          )));
+    }
+
     // --- USERS COLLECTION ---
     match /users/{userId} {
       allow read: if (isAuthenticated() && request.auth.uid == userId) || isStaff();
@@ -74,7 +89,9 @@ service cloud.firestore {
         ])
         && request.resource.data.role == 'student'
         && request.resource.data.status == 'pending'
-        && request.resource.data.email == request.auth.token.email;
+        && request.resource.data.email == request.auth.token.email
+        && request.resource.data.device_id is string
+        && request.resource.data.device_id.size() >= 8;
       allow update: if isSuper()
         || (isStaff()
           && resource.data.role != 'superadmin'
@@ -82,12 +99,16 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'device_id', 'role']))
         || (isAuthenticated()
           && request.auth.uid == userId
+          && resource.data.status != 'blocked'
+          && validSelfProfileFields()
           && (
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'name', 'phone', 'bio', 'specialization', 'avatar_id', 'profile_photo_uri', 'last_login_at'
             ])
             || (
               (!('device_id' in resource.data) || resource.data.device_id == '')
+              && request.resource.data.device_id is string
+              && request.resource.data.device_id.size() >= 8
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['device_id', 'last_login_at'])
             )
           ));
@@ -109,20 +130,20 @@ service cloud.firestore {
     // --- STUDY MATERIALS COLLECTION ---
     match /study_materials/{materialId} {
       allow read: if isStaff() || (approvedAndBound() && resource.data.visibility != 'faculty');
-      allow create, update: if isStaff() || (isCrDoc() && request.resource.data.visibility != 'faculty');
+      allow create, update: if isStaff() || (approvedAndBound() && isCrDoc() && request.resource.data.visibility != 'faculty');
       allow delete: if isStaff();
     }
 
     // --- ANNOUNCEMENTS COLLECTION ---
     match /announcements/{announcementId} {
       allow read: if isStaff() || approvedAndBound();
-      allow create, update, delete: if isStaff() || isCrDoc();
+      allow create, update, delete: if isStaff() || (approvedAndBound() && isCrDoc());
     }
 
     // --- TIMETABLE COLLECTION ---
     match /timetable/{slotId} {
       allow read: if isStaff() || approvedAndBound();
-      allow create, update, delete: if isStaff() || isCrDoc();
+      allow create, update, delete: if isStaff() || (approvedAndBound() && isCrDoc());
     }
 
     // --- CLASS SETTINGS COLLECTION ---
@@ -146,7 +167,7 @@ service cloud.firestore {
     // --- CLASS MEETINGS COLLECTION ---
     match /class_meetings/{meetingId} {
       allow read: if isStaff() || approvedAndBound();
-      allow create, update, delete: if isStaff() || isCrDoc();
+      allow create, update, delete: if isStaff() || (approvedAndBound() && isCrDoc());
     }
 
     // --- CHAT MESSAGES COLLECTION ---
@@ -162,9 +183,9 @@ service cloud.firestore {
           'is_reported', 'is_deleted'
         ]);
       allow update: if isStaff() || (
-        isAuthenticated() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_reported'])
+        approvedAndBound() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['is_reported'])
       );
-      allow delete: if isStaff();
+      allow delete: if isStaff() || (approvedAndBound() && resource.data.sender_id == request.auth.uid);
     }
 
     // --- MEETING TRANSCRIPTS COLLECTION ---
@@ -172,10 +193,9 @@ service cloud.firestore {
       allow read: if isStaff() || approvedAndBound();
       allow create: if (isStaff() || approvedAndBound())
         && request.resource.data.author_id == request.auth.uid;
-      allow update: if isStaff() || (
-        isAuthenticated() && resource.data.author_id == request.auth.uid
+      allow update, delete: if isStaff() || (
+        approvedAndBound() && resource.data.author_id == request.auth.uid
       );
-      allow delete: if isStaff();
     }
 
     // --- FREE CLOUD FILES (Firestore Spark-Plan File Storage without Blaze) ---
@@ -184,14 +204,14 @@ service cloud.firestore {
       allow create, update: if (isStaff() || approvedAndBound())
         && request.resource.data.uploader_id == request.auth.uid
         && request.resource.data.keys().hasAll(['file_name', 'mime_type', 'size_bytes', 'chunk_count', 'uploader_id', 'created_at']);
-      allow delete: if isStaff() || ((isStaff() || approvedAndBound()) && resource.data.uploader_id == request.auth.uid);
+      allow delete: if isStaff() || (approvedAndBound() && resource.data.uploader_id == request.auth.uid);
 
       match /chunks/{chunkId} {
         allow read: if isStaff() || approvedAndBound();
         allow create, update: if (isStaff() || approvedAndBound())
           && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid;
         allow delete: if isStaff()
-          || ((isStaff() || approvedAndBound()) && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid);
+          || (approvedAndBound() && get(/databases/$(database)/documents/cloud_files/$(fileId)).data.uploader_id == request.auth.uid);
       }
     }
   }

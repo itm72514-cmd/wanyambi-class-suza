@@ -54,24 +54,40 @@ fun SemesterSecurityGateScreen(
     modifier: Modifier = Modifier
 ) {
     val currentUser by viewModel.currentUser.collectAsState()
-    val classAccessCode by viewModel.classAccessCode.collectAsState()
     val focusManager = LocalFocusManager.current
 
     var enteredCode by remember { mutableStateOf("") }
     var isPasswordVisible by remember { mutableStateOf(false) }
     var isError by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf("") }
+    var lockoutSecondsRemaining by remember {
+        mutableLongStateOf(viewModel.getGateLockoutSeconds("gate_passcode"))
+    }
     var showRequestCodeDialog by remember { mutableStateOf(false) }
     var requestSentSuccess by remember { mutableStateOf(false) }
 
     val isAdmin = currentUser?.role?.isAdmin == true
     val isCR = currentUser?.role == UserRole.CR
 
+    LaunchedEffect(lockoutSecondsRemaining) {
+        if (lockoutSecondsRemaining > 0L) {
+            kotlinx.coroutines.delay(1000L)
+            lockoutSecondsRemaining = (lockoutSecondsRemaining - 1L).coerceAtLeast(0L)
+        }
+    }
+
     BackHandler {
         onDismissOrBack()
     }
 
     fun validateCode() {
+        val currentLock = viewModel.getGateLockoutSeconds("gate_passcode")
+        if (currentLock > 0L) {
+            lockoutSecondsRemaining = currentLock
+            isError = true
+            errorMessage = "Majaribio mengi yameshindwa. Subiri sekunde $currentLock kabla ya kujaribu tena."
+            return
+        }
         val codeToVerify = enteredCode.trim().uppercase()
         val isValid = if (targetIdentifier == "DISCUSSIONS") {
             viewModel.unlockDiscussion(codeToVerify)
@@ -81,10 +97,17 @@ fun SemesterSecurityGateScreen(
 
         if (isValid) {
             isError = false
+            lockoutSecondsRemaining = 0L
             onAuthorized()
         } else {
             isError = true
-            errorMessage = "Kodi uliyoingiza si sahihi. Wasiliana na Admin au CR kupata kodi ya muhula huu."
+            val newLock = viewModel.getGateLockoutSeconds("gate_passcode")
+            lockoutSecondsRemaining = newLock
+            errorMessage = if (newLock > 0L) {
+                "Kodi si sahihi mara nyingi. Kwa usalama, subiri sekunde $newLock kabla ya kujaribu tena."
+            } else {
+                "Kodi uliyoingiza si sahihi. Wasiliana na Admin au CR kupata kodi ya muhula huu."
+            }
         }
     }
 
@@ -235,7 +258,7 @@ fun SemesterSecurityGateScreen(
                             isError = false
                         },
                         label = { Text("Kodi ya Usalama (Passcode)") },
-                        placeholder = { Text("Mfano: $classAccessCode au SEM$targetIdentifier") },
+                        placeholder = { Text("Weka kodi ya muhula ($targetIdentifier)") },
                         singleLine = true,
                         isError = isError,
                         visualTransformation = if (isPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -295,6 +318,7 @@ fun SemesterSecurityGateScreen(
                             focusManager.clearFocus()
                             validateCode()
                         },
+                        enabled = lockoutSecondsRemaining == 0L,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
                         modifier = Modifier
@@ -305,7 +329,7 @@ fun SemesterSecurityGateScreen(
                         Icon(Icons.Default.CheckCircle, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Thibitisha na Ufungue",
+                            text = if (lockoutSecondsRemaining > 0L) "Subiri sekunde $lockoutSecondsRemaining..." else "Thibitisha na Ufungue",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                     }
@@ -379,17 +403,17 @@ fun SemesterSecurityGateScreen(
                             )
                         }
                         Text(
-                            text = "Kama kiongozi au Admin, unaweza kufungua maudhui haya moja kwa moja bila kuhitaji kuweka kodi. Kodi ya sasa ni: $classAccessCode",
+                            text = "Kama kiongozi au Admin, unaweza kufungua maudhui haya moja kwa moja bila kuhitaji kuweka kodi.",
                             style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
                         )
                         Button(
                             onClick = {
-                                if (targetIdentifier == "DISCUSSIONS") {
-                                    viewModel.unlockDiscussion(classAccessCode)
+                                val unlocked = if (targetIdentifier == "DISCUSSIONS") {
+                                    viewModel.unlockDiscussionAsStaff()
                                 } else {
-                                    viewModel.unlockSemester(targetIdentifier, classAccessCode)
+                                    viewModel.unlockSemesterAsStaff(targetIdentifier)
                                 }
-                                onAuthorized()
+                                if (unlocked) onAuthorized()
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = AmberGold),
                             shape = RoundedCornerShape(10.dp),
@@ -433,12 +457,8 @@ fun SemesterSecurityGateScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (requestSentSuccess) {
                         Text(
-                            text = "Ombi lako la kufungua '$targetName' limetumwa kwa Admin Mkuu na CR. Kodi itatumwa kupitia matangazo au barua pepe yako.",
+                            text = "Ombi lako la kufungua '$targetName' limetumwa kwa Admin Mkuu na CR. Kodi itatumwa kupitia matangazo au ujumbe rasmi kutoka kwa uongozi.",
                             style = MaterialTheme.typography.bodyMedium.copy(color = EmeraldAccent)
-                        )
-                        Text(
-                            text = "Kidokezo: Unaweza kujaribu kodi ya msingi '$classAccessCode'.",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                         )
                     } else {
                         Text(
@@ -467,13 +487,11 @@ fun SemesterSecurityGateScreen(
                 } else {
                     Button(
                         onClick = {
-                            // Pre-fill the default code for convenience
-                            enteredCode = classAccessCode
                             showRequestCodeDialog = false
                             requestSentSuccess = false
                         }
                     ) {
-                        Text("Tumia Kodi ya Msingi")
+                        Text("Sawa")
                     }
                 }
             },

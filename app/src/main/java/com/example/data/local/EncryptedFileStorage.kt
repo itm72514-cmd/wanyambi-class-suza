@@ -3,6 +3,7 @@ package com.example.data.local
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.example.data.security.AppSecurityGuard
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -17,8 +18,8 @@ import javax.crypto.spec.GCMParameterSpec
  * Implements hardware-backed AES-256-GCM authenticated encryption for downloaded
  * academic study materials (lecture notes, past papers, whiteboard diagrams).
  *
- * Files are encrypted on disk and only decrypted in-memory inside the internal
- * app document viewer.
+ * Files are encrypted on disk inside a canonically confined directory and only
+ * decrypted in-memory inside the internal app document viewer.
  */
 class EncryptedFileStorage(private val context: Context) {
 
@@ -58,18 +59,23 @@ class EncryptedFileStorage(private val context: Context) {
         return dir
     }
 
+    private fun resolveTargetFile(materialId: String): File {
+        val safeId = AppSecurityGuard.sanitizeIdentifier(materialId)
+        return AppSecurityGuard.resolveConfinedFile(getStorageDir(), "$safeId.enc")
+    }
+
     /**
      * Encrypts plaintext bytes and stores the result as an encrypted file.
      * The GCM IV is prepended to the ciphertext.
      */
     fun saveEncryptedFile(materialId: String, plaintextBytes: ByteArray): String {
+        val targetFile = resolveTargetFile(materialId)
         val secretKey = getOrCreateSecretKey()
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey)
         val iv = cipher.iv
 
         val ciphertext = cipher.doFinal(plaintextBytes)
-        val targetFile = File(getStorageDir(), "$materialId.enc")
 
         FileOutputStream(targetFile).use { fos ->
             fos.write(iv)
@@ -84,7 +90,7 @@ class EncryptedFileStorage(private val context: Context) {
      * Throws an exception if authentication tag fails or data is corrupted.
      */
     fun readDecryptedFile(materialId: String): ByteArray? {
-        val targetFile = File(getStorageDir(), "$materialId.enc")
+        val targetFile = resolveTargetFile(materialId)
         if (!targetFile.exists()) return null
 
         val secretKey = getOrCreateSecretKey()
@@ -103,12 +109,12 @@ class EncryptedFileStorage(private val context: Context) {
     }
 
     fun isFileCached(materialId: String): Boolean {
-        val targetFile = File(getStorageDir(), "$materialId.enc")
+        val targetFile = runCatching { resolveTargetFile(materialId) }.getOrNull() ?: return false
         return targetFile.exists() && targetFile.length() > 0
     }
 
     fun deleteCachedFile(materialId: String): Boolean {
-        val targetFile = File(getStorageDir(), "$materialId.enc")
+        val targetFile = runCatching { resolveTargetFile(materialId) }.getOrNull() ?: return false
         return if (targetFile.exists()) targetFile.delete() else false
     }
 

@@ -5,6 +5,8 @@ import com.example.data.local.entity.*
 import com.example.data.model.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -211,7 +213,8 @@ class RoomAcademicRepository(
 
     /**
      * Primes the Room database cache with initial academic hierarchy datasets
-     * if the tables are not yet populated.
+     * if the tables are not yet populated, serialized via a shared Mutex and
+     * executed in a single Room transaction to prevent foreign-key races.
      */
     suspend fun seedDatabaseIfEmpty(
         years: List<AcademicYear>,
@@ -219,16 +222,59 @@ class RoomAcademicRepository(
         courses: List<CourseSubject>,
         materials: List<MaterialItem>
     ) = withContext(Dispatchers.IO) {
-        val existingSemesters = dao.getAllSemesters().first()
-        if (existingSemesters.isEmpty()) {
-            dao.insertYears(years.map { AcademicYearEntity(it.yearNumber, it.titleSwahili, it.titleEnglish) })
-            dao.insertSemesters(semesters.map {
-                SemesterEntity(it.id, it.yearNumber, it.semesterNumber, it.titleSwahili, it.titleEnglish, it.description)
-            })
-            dao.insertSubjects(courses.map {
-                SubjectEntity(it.id, it.semesterId, it.code, it.name, it.lecturer, it.credits, it.description, it.colorHex)
-            })
-            dao.insertMaterials(materials.map { it.toEntity() })
+        seedMutex.withLock {
+            val existingSemesters = dao.getAllSemesters().first()
+            if (existingSemesters.isEmpty()) {
+                val yearEntities = years.map {
+                    AcademicYearEntity(it.yearNumber, it.titleSwahili, it.titleEnglish)
+                }
+                val validYearNumbers = yearEntities.map { it.yearNumber }.toSet()
+
+                val semesterEntities = semesters
+                    .filter { it.yearNumber in validYearNumbers }
+                    .map {
+                        SemesterEntity(
+                            it.id,
+                            it.yearNumber,
+                            it.semesterNumber,
+                            it.titleSwahili,
+                            it.titleEnglish,
+                            it.description
+                        )
+                    }
+                val validSemesterIds = semesterEntities.map { it.semesterId }.toSet()
+
+                val subjectEntities = courses
+                    .filter { it.semesterId in validSemesterIds }
+                    .map {
+                        SubjectEntity(
+                            it.id,
+                            it.semesterId,
+                            it.code,
+                            it.name,
+                            it.lecturer,
+                            it.credits,
+                            it.description,
+                            it.colorHex
+                        )
+                    }
+                val validSubjectIds = subjectEntities.map { it.subjectId }.toSet()
+
+                val materialEntities = materials
+                    .filter { it.courseId in validSubjectIds }
+                    .map { it.toEntity() }
+
+                dao.seedAcademicHierarchy(
+                    years = yearEntities,
+                    semesters = semesterEntities,
+                    subjects = subjectEntities,
+                    materials = materialEntities
+                )
+            }
         }
+    }
+
+    companion object {
+        private val seedMutex = Mutex()
     }
 }

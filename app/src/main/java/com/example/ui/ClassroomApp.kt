@@ -19,7 +19,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.data.model.*
+import com.example.data.service.AppUpdateState
 import com.example.ui.screens.*
 import com.example.ui.theme.*
 
@@ -43,6 +45,9 @@ fun ClassroomApp(
     val unreadNotificationsCount by viewModel.unreadNotificationsCount.collectAsState()
     val isUploading by viewModel.isUploading.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
+    val studentProfile by viewModel.studentProfile.collectAsState()
+    val githubUpdateRepo by viewModel.githubUpdateRepo.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
 
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) {
@@ -66,6 +71,7 @@ fun ClassroomApp(
     var showOfflineCacheDialog by remember { mutableStateOf(false) }
     var showNotificationCenter by remember { mutableStateOf(false) }
     var showStudentProfileDialog by remember { mutableStateOf(false) }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(notification) {
         notification?.let {
@@ -74,10 +80,17 @@ fun ClassroomApp(
         }
     }
 
-    // If user is not authenticated, show AuthScreen
-    if (currentUser == null) {
+    // Strict Session Gate: If user is missing or not authenticated, always render AuthScreen
+    val activeUser = currentUser
+    if (activeUser == null || !activeUser.isAuthenticated) {
         AuthScreen(viewModel = viewModel)
         return
+    }
+
+    LaunchedEffect(activeUser.id, githubUpdateRepo) {
+        if (githubUpdateRepo.isNotBlank()) {
+            viewModel.checkForAppUpdate(silentIfConfigured = true)
+        }
     }
 
     val urgentNotice = announcements.firstOrNull { it.isUrgent }
@@ -189,25 +202,21 @@ fun ClassroomApp(
                         }
 
                         // Student Account & Profile Avatar
-                        Surface(
-                            color = IndigoPrimary.copy(alpha = 0.15f),
-                            shape = CircleShape,
+                        IconButton(
+                            onClick = { showStudentProfileDialog = true },
                             modifier = Modifier
-                                .padding(end = 6.dp)
-                                .clickable { showStudentProfileDialog = true }
+                                .padding(end = 2.dp)
                                 .testTag("student_profile_avatar_button")
                         ) {
-                            Box(
-                                modifier = Modifier.size(34.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = (currentUser?.name?.take(1) ?: "S").uppercase(),
-                                    fontWeight = FontWeight.Bold,
-                                    color = IndigoPrimary,
-                                    fontSize = 14.sp
-                                )
-                            }
+                            val user = currentUser
+                            UserProfileAvatar(
+                                name = studentProfile.name.ifBlank { user?.name ?: "Mwanafunzi" },
+                                role = user?.role ?: UserRole.STUDENT,
+                                profilePhotoUri = studentProfile.profilePhotoUri ?: user?.profilePhotoUri,
+                                avatarId = studentProfile.avatarId.ifBlank { user?.avatarId ?: "avatar_cow" },
+                                size = 34.dp,
+                                borderColor = IndigoPrimary.copy(alpha = 0.4f)
+                            )
                         }
 
                         // Current Role Badge with secure password gate
@@ -326,6 +335,15 @@ fun ClassroomApp(
                                         showRoleMenu = false
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Sasisho la App (GitHub)") },
+                                    leadingIcon = { Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = EmeraldAccent) },
+                                    onClick = {
+                                        showAppUpdateDialog = true
+                                        showRoleMenu = false
+                                    },
+                                    modifier = Modifier.testTag("menu_github_update_item")
+                                )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Toka (Logout)", color = RoseAccent) },
@@ -350,7 +368,7 @@ fun ClassroomApp(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(Icons.Default.PriorityHigh, contentDescription = null, tint = RoseAccent, modifier = Modifier.size(16.dp))
@@ -365,6 +383,54 @@ fun ClassroomApp(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (currentUser?.role?.isAdmin == true || currentUser?.role == UserRole.CR) {
+                                IconButton(
+                                    onClick = { viewModel.toggleAnnouncementUrgency(urgentNotice.id, false) },
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .testTag("dismiss_urgent_banner_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Ondoa bango la dharura",
+                                        tint = RoseAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Direct GitHub Release Update Banner
+                val availableUpdate = updateState as? AppUpdateState.UpdateAvailable
+                if (availableUpdate != null) {
+                    Surface(
+                        color = EmeraldContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAppUpdateDialog = true }
+                            .testTag("github_update_available_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Toleo jipya ${availableUpdate.release.tagName} linapatikana (GitHub) — Gusa kusasisha",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldAccent
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(16.dp))
                         }
                     }
                 }
@@ -524,7 +590,8 @@ fun ClassroomApp(
                             )
                         } else {
                             DiscussionAndMeetingsScreen(
-                                viewModel = viewModel
+                                viewModel = viewModel,
+                                onOpenOwnProfile = { showStudentProfileDialog = true }
                             )
                         }
                     }
@@ -812,5 +879,189 @@ fun ClassroomApp(
             }
         )
     }
+
+    if (showAppUpdateDialog) {
+        AppUpdateDialog(
+            viewModel = viewModel,
+            onDismiss = { showAppUpdateDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun AppUpdateDialog(
+    viewModel: ClassroomViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val githubUpdateRepo by viewModel.githubUpdateRepo.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.SystemUpdate, contentDescription = null, tint = EmeraldAccent)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Sasisho la App (GitHub)", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Toleo la Sasa: v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Text(
+                    text = if (githubUpdateRepo.isNotBlank()) "Chanzo Rasmi: https://github.com/$githubUpdateRepo" else "Chanzo cha GitHub hakijawekwa bado na Super Admin.",
+                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                )
+
+                HorizontalDivider(color = Color.LightGray.copy(alpha = 0.25f))
+
+                when (val st = updateState) {
+                    is AppUpdateState.Idle -> {
+                        Text(
+                            text = "Bonyeza 'Kagua Sasisho' kuangalia kama kuna toleo jipya kwenye GitHub Releases.",
+                            fontSize = 12.sp,
+                            color = TextSecondaryDark
+                        )
+                    }
+                    is AppUpdateState.Checking -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Inakagua GitHub Releases...", fontSize = 12.sp, color = IndigoPrimary)
+                        }
+                    }
+                    is AppUpdateState.UpToDate -> {
+                        Surface(color = EmeraldContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "✓ App yako iko toleo la hivi punde (v${st.currentVersion}). Imekaguliwa saa ${st.checkedAt}.",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = EmeraldAccent,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                    is AppUpdateState.UpdateAvailable -> {
+                        Surface(color = IndigoContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Toleo Jipya Linapatikana: ${st.release.tagName}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = IndigoPrimary
+                                )
+                                if (st.release.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = st.release.releaseNotes,
+                                        fontSize = 11.sp,
+                                        color = TextSecondaryDark,
+                                        maxLines = 4,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = if (!st.release.expectedSha256.isNullOrBlank()) {
+                                        "Uthibitisho wa SHA-256 upo tayari kulinda faili."
+                                    } else {
+                                        "Chanzo kimehakikiwa (HTTPS GitHub Release)."
+                                    },
+                                    fontSize = 10.sp,
+                                    color = EmeraldAccent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+                    is AppUpdateState.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Inapakua ${st.fileName} (${(st.progress * 100).toInt()}%)...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
+                            LinearProgressIndicator(
+                                progress = { st.progress },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                color = EmeraldAccent
+                            )
+                        }
+                    }
+                    is AppUpdateState.DownloadReady -> {
+                        Surface(color = EmeraldContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = if (st.sha256Verified == true) "✓ APK Imepakuliwa & Kuthibitishwa (SHA-256)" else "✓ APK Imepakuliwa (${st.fileName})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = EmeraldAccent
+                                )
+                                Text(text = st.savedLocationMessage, fontSize = 11.sp, color = TextSecondaryDark)
+                                Text(text = "SHA-256: ${st.sha256Hex.take(16)}...", fontSize = 10.sp, color = TextMutedDark)
+                            }
+                        }
+                    }
+                    is AppUpdateState.Error -> {
+                        Surface(color = RoseContainer, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = st.message,
+                                fontSize = 12.sp,
+                                color = RoseAccent,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            when (val st = updateState) {
+                is AppUpdateState.UpdateAvailable -> {
+                    if (!st.release.apkDownloadUrl.isNullOrBlank()) {
+                        Button(
+                            onClick = { viewModel.downloadAppUpdate(context) },
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                            modifier = Modifier.testTag("dialog_download_update_btn")
+                        ) {
+                            Text("Pakua APK", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.openUpdateReleaseInBrowser(context, st.release.releasePageUrl) },
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)
+                        ) {
+                            Text("Fungua GitHub", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                is AppUpdateState.DownloadReady -> {
+                    Button(
+                        onClick = { viewModel.openDownloadedUpdate(context) },
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        modifier = Modifier.testTag("dialog_install_update_btn")
+                    ) {
+                        Text("Sakinisha Sasa", fontWeight = FontWeight.Bold)
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = { viewModel.checkForAppUpdate(silentIfConfigured = false) },
+                        enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        modifier = Modifier.testTag("dialog_check_update_btn")
+                    ) {
+                        Text("Kagua Sasisho", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Funga")
+            }
+        }
+    )
 }
 

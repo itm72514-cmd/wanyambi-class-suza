@@ -62,6 +62,7 @@ fun ChronologicalMeetingsView(
     var selectedCourseFilter by remember { mutableStateOf<String?>(null) }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var selectedMeetingForTranscription by remember { mutableStateOf<ClassMeeting?>(null) }
+    var selectedMeetingForInAppRoom by remember { mutableStateOf<ClassMeeting?>(null) }
 
     val isAdminOrCr = currentUser?.role?.isAdmin == true || currentUser?.role == UserRole.CR
 
@@ -205,7 +206,13 @@ fun ChronologicalMeetingsView(
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
-                        onJoin = { openMeetingUrl(context, meeting.meetLink) },
+                        onJoin = {
+                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
+                                selectedMeetingForInAppRoom = meeting
+                            } else {
+                                openMeetingUrl(context, meeting.meetLink)
+                            }
+                        },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
                         onTranscribe = { selectedMeetingForTranscription = meeting },
@@ -230,7 +237,13 @@ fun ChronologicalMeetingsView(
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
-                        onJoin = { openMeetingUrl(context, meeting.meetLink) },
+                        onJoin = {
+                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
+                                selectedMeetingForInAppRoom = meeting
+                            } else {
+                                openMeetingUrl(context, meeting.meetLink)
+                            }
+                        },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
                         onTranscribe = { selectedMeetingForTranscription = meeting },
@@ -255,7 +268,13 @@ fun ChronologicalMeetingsView(
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
-                        onJoin = { openMeetingUrl(context, meeting.meetLink) },
+                        onJoin = {
+                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
+                                selectedMeetingForInAppRoom = meeting
+                            } else {
+                                openMeetingUrl(context, meeting.meetLink)
+                            }
+                        },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
                         onTranscribe = { selectedMeetingForTranscription = meeting },
@@ -280,7 +299,13 @@ fun ChronologicalMeetingsView(
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
-                        onJoin = { openMeetingUrl(context, meeting.meetLink) },
+                        onJoin = {
+                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
+                                selectedMeetingForInAppRoom = meeting
+                            } else {
+                                openMeetingUrl(context, meeting.meetLink)
+                            }
+                        },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
                         onTranscribe = { selectedMeetingForTranscription = meeting },
@@ -306,7 +331,13 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         isArchived = true,
-                        onJoin = { openMeetingUrl(context, meeting.meetLink) },
+                        onJoin = {
+                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
+                                selectedMeetingForInAppRoom = meeting
+                            } else {
+                                openMeetingUrl(context, meeting.meetLink)
+                            }
+                        },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
                         onTranscribe = { selectedMeetingForTranscription = meeting },
@@ -397,6 +428,14 @@ fun ChronologicalMeetingsView(
             meeting = selectedMeetingForTranscription!!,
             viewModel = viewModel,
             onDismiss = { selectedMeetingForTranscription = null }
+        )
+    }
+
+    if (selectedMeetingForInAppRoom != null) {
+        InAppLiveMeetingRoomDialog(
+            meeting = selectedMeetingForInAppRoom!!,
+            viewModel = viewModel,
+            onDismiss = { selectedMeetingForInAppRoom = null }
         )
     }
 }
@@ -557,6 +596,7 @@ fun ChronologicalMeetingCard(
         elevation = CardDefaults.cardElevation(defaultElevation = if (meeting.isLive) 4.dp else 1.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .clickable { onJoin() }
             .then(
                 if (meeting.isLive) Modifier.border(1.5.dp, RoseAccent, RoundedCornerShape(16.dp))
                 else Modifier
@@ -833,18 +873,16 @@ fun AdminScheduleMeetingDialog(
 ) {
     var title by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
-    var selectedDatePreset by remember { mutableStateOf("Leo") }
-    var customDate by remember { mutableStateOf("") }
-    var selectedTimePreset by remember { mutableStateOf("16:30") }
-    var customTime by remember { mutableStateOf("") }
+    var selectedDate by remember { mutableStateOf("Leo") }
+    var selectedTime by remember { mutableStateOf("16:30 Jioni") }
     var selectedDuration by remember { mutableStateOf("Dakika 60") }
-    var selectedPlatform by remember { mutableStateOf("Google Meet") }
-    var meetLink by remember { mutableStateOf("https://meet.google.com/abc-study-session") }
+    var selectedPlatform by remember { mutableStateOf("Classroom Live (Ndani ya App)") }
+    var meetLink by remember { mutableStateOf("wanyambi-live-room") }
     var selectedCourseCode by remember { mutableStateOf("Masomo Yote") }
 
-    val datePresets = listOf("Leo", "Kesho", "Siku 2 Zijazo", "Maalum")
-    val timePresets = listOf("09:00", "11:00", "14:00", "16:30", "19:00", "Maalum")
-    val platformPresets = listOf("Google Meet", "Zoom", "Microsoft Teams", "Classroom Live")
+    val datePresets = listOf("Leo", "Kesho", "Siku 2 Zijazo", "Wiki Ijayo")
+    val timePresets = listOf("08:30 Asubuhi", "10:00 Asubuhi", "12:00 Mchana", "14:00 Mchana", "16:30 Jioni", "19:00 Usiku")
+    val platformPresets = listOf("Classroom Live (Ndani ya App)", "Google Meet", "Zoom", "Microsoft Teams")
     val durationPresets = listOf("Dakika 30", "Dakika 45", "Dakika 60", "Dakika 90", "Masaa 2")
 
     AlertDialog(
@@ -853,21 +891,21 @@ fun AdminScheduleMeetingDialog(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.AddComment, contentDescription = null, tint = IndigoPrimary)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Ratiba Mkutano Mpya (Admin)", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                Text("Ratiba Mkutano Mpya", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
             }
         },
         text = {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 450.dp),
+                    .heightIn(max = 480.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
                     value = title,
                     onValueChange = { title = it },
                     label = { Text("Mada ya Mkutano *") },
-                    placeholder = { Text("k.m. Mazoezi ya Python Loops & DSA") },
+                    placeholder = { Text("k.m. Mazoezi ya Mifugo na Lishe") },
                     singleLine = true,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -878,14 +916,14 @@ fun AdminScheduleMeetingDialog(
                     value = desc,
                     onValueChange = { desc = it },
                     label = { Text("Agenda na Maelezo ya Kikao") },
-                    placeholder = { Text("Agenda: Kupitia maswali ya mtihani wa zamani...") },
+                    placeholder = { Text("Agenda: Kupitia maswali na majibu...") },
                     maxLines = 2,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dialog_meeting_desc_input")
                 )
 
-                // Date Selection Chips
+                // Date Selection Chips (Strict Selection)
                 Text("Chagua Tarehe:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -893,47 +931,32 @@ fun AdminScheduleMeetingDialog(
                 ) {
                     datePresets.forEach { preset ->
                         FilterChip(
-                            selected = selectedDatePreset == preset,
-                            onClick = { selectedDatePreset = preset },
+                            selected = selectedDate == preset,
+                            onClick = { selectedDate = preset },
                             label = { Text(preset, fontSize = 11.sp) },
                             modifier = Modifier.testTag("date_preset_$preset")
                         )
                     }
                 }
-                if (selectedDatePreset == "Maalum") {
-                    OutlinedTextField(
-                        value = customDate,
-                        onValueChange = { customDate = it },
-                        label = { Text("Weka Tarehe (YYYY-MM-DD)") },
-                        placeholder = { Text("2026-11-15") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
 
-                // Time Selection Chips
-                Text("Saa ya Kuanza:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    timePresets.take(4).forEach { preset ->
-                        FilterChip(
-                            selected = selectedTimePreset == preset,
-                            onClick = { selectedTimePreset = preset },
-                            label = { Text(preset, fontSize = 11.sp) }
-                        )
+                // Time Selection Chips (Strict Selection - No manual typing)
+                Text("Chagua Saa ya Kuanza:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    timePresets.chunked(3).forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            rowPresets.forEach { preset ->
+                                FilterChip(
+                                    selected = selectedTime == preset,
+                                    onClick = { selectedTime = preset },
+                                    label = { Text(preset, fontSize = 11.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
-                }
-                if (selectedTimePreset == "Maalum") {
-                    OutlinedTextField(
-                        value = customTime,
-                        onValueChange = { customTime = it },
-                        label = { Text("Weka Saa (HH:mm)") },
-                        placeholder = { Text("15:30") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
 
                 // Platform Selection
@@ -947,42 +970,51 @@ fun AdminScheduleMeetingDialog(
                             selected = selectedPlatform == p,
                             onClick = {
                                 selectedPlatform = p
-                                meetLink = if (p == "Google Meet") "https://meet.google.com/study-hub" else "https://zoom.us/j/123456789"
+                                meetLink = if (p.contains("Classroom Live")) "wanyambi-live-room" else "https://meet.google.com/study-hub"
                             },
-                            label = { Text(p, fontSize = 11.sp) }
+                            label = { Text(p, fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     platformPresets.drop(2).forEach { p ->
                         FilterChip(
                             selected = selectedPlatform == p,
                             onClick = {
                                 selectedPlatform = p
-                                meetLink = "https://teams.microsoft.com/l/meetup"
+                                meetLink = if (p.contains("Zoom")) "https://zoom.us/j/123456789" else "https://teams.microsoft.com/l/meetup"
                             },
-                            label = { Text(p, fontSize = 11.sp) }
+                            label = { Text(p, fontSize = 10.sp) },
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                // Meeting Link Input
-                OutlinedTextField(
-                    value = meetLink,
-                    onValueChange = { meetLink = it },
-                    label = { Text("Kiungo cha Kujiunga (Meeting Link) *") },
-                    leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, tint = IndigoPrimary) },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_meeting_link_input")
-                )
+                // Meeting Link Input (only if not Classroom Live)
+                if (!selectedPlatform.contains("Classroom Live")) {
+                    OutlinedTextField(
+                        value = meetLink,
+                        onValueChange = { meetLink = it },
+                        label = { Text("Kiungo cha Kujiunga *") },
+                        leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, tint = IndigoPrimary) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dialog_meeting_link_input")
+                    )
+                }
 
-                // Course association dropdown or chip
+                // Course association
                 Text("Somo Husika (Hiari):", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val quickCourseCodes = listOf("Masomo Yote", "CS 101", "CS 105", "CS 204")
+                    val quickCourseCodes = listOf("Masomo Yote", "AHP 101", "AHP 105", "AHP 204")
                     quickCourseCodes.forEach { code ->
                         FilterChip(
                             selected = selectedCourseCode == code,
@@ -996,26 +1028,25 @@ fun AdminScheduleMeetingDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (title.isNotBlank() && meetLink.isNotBlank()) {
-                        val finalDate = if (selectedDatePreset == "Maalum" && customDate.isNotBlank()) customDate else selectedDatePreset
-                        val finalTime = if (selectedTimePreset == "Maalum" && customTime.isNotBlank()) customTime else selectedTimePreset
+                    if (title.isNotBlank()) {
+                        val finalLink = if (selectedPlatform.contains("Classroom Live")) "wanyambi-live-room" else meetLink.trim()
                         onConfirm(
                             title.trim(),
                             desc.trim(),
-                            finalDate.trim(),
-                            finalTime.trim(),
+                            selectedDate,
+                            selectedTime,
                             selectedDuration,
                             selectedPlatform,
-                            meetLink.trim(),
+                            finalLink,
                             selectedCourseCode
                         )
                     }
                 },
-                enabled = title.isNotBlank() && meetLink.isNotBlank(),
+                enabled = title.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
                 modifier = Modifier.testTag("dialog_schedule_confirm_button")
             ) {
-                Text("Weka na Tuma Arifa (FCM)")
+                Text("Weka na Tuma Arifa")
             }
         },
         dismissButton = {

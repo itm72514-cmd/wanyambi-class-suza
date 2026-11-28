@@ -6,6 +6,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.ClassroomDatabase
 import com.example.data.local.dao.AcademicHierarchyDao
 import com.example.data.local.entity.*
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -246,6 +248,35 @@ class RoomAcademicDatabaseTest {
         // Test Admin PIN update
         repo.updateAdminPin("4321")
         assertEquals("4321", repo.adminPin.value)
+    }
+
+    @Test
+    fun testUpsertPreservesChildrenAndConcurrentSeedingAvoidsForeignKeyCrash() = runBlocking {
+        val classroomRepo = com.example.data.repository.ClassroomRepository()
+        val roomRepo = com.example.data.repository.RoomAcademicRepository(dao)
+
+        // Fire concurrent seeding calls on IO workers
+        coroutineScope {
+            val jobs = (1..6).map {
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    roomRepo.seedDatabaseIfEmpty(
+                        years = classroomRepo.years.value,
+                        semesters = classroomRepo.semesters.value,
+                        courses = classroomRepo.courses.value,
+                        materials = classroomRepo.materials.value
+                    )
+                }
+            }
+            jobs.forEach { it.await() }
+        }
+
+        // Re-upserting parent years and semesters must NOT cascade-delete child subjects
+        dao.insertYears(listOf(AcademicYearEntity(1, "Mwaka wa Kwanza (Updated)", "Year 1")))
+        dao.insertSemesters(listOf(SemesterEntity("Y1S1", 1, 1, "Muhula wa 1", "Semester 1", "Updated desc")))
+
+        val allSubjects = dao.getAllSubjects().first()
+        assertEquals(20, allSubjects.size)
+        assertTrue(allSubjects.any { it.subjectId == "AHP101" })
     }
 }
 

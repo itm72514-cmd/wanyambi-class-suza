@@ -29,11 +29,14 @@ class SecureStorageManager(context: Context) {
 
     companion object {
         private const val SECURE_PREFS_NAME = "wanyambi_secure_prefs"
+        private const val LEGACY_PLAINTEXT_PREFS = "wanyambi_account_prefs"
         private const val KEY_DEVICE_ID = "secure_device_id"
         private const val KEY_CACHED_USER_ID = "cached_user_id"
         private const val KEY_CACHED_USER_ROLE = "cached_user_role"
         private const val KEY_CACHED_USER_STATUS = "cached_user_status"
         private const val KEY_DEVICE_BOUND = "device_bound_state"
+        private const val KEY_BOOKMARKED_IDS = "bookmarked_material_ids"
+        private const val KEY_GITHUB_UPDATE_REPO = "github_update_repo"
 
         @Volatile
         private var INSTANCE: SecureStorageManager? = null
@@ -44,6 +47,16 @@ class SecureStorageManager(context: Context) {
             }
         }
     }
+
+    data class EncryptedAccountPrefs(
+        val pushNotificationsEnabled: Boolean,
+        val notifyNewMaterials: Boolean,
+        val notifyUpcomingMeetings: Boolean,
+        val notifyGroupChats: Boolean,
+        val showPhoneInProfile: Boolean,
+        val showEmailInProfile: Boolean,
+        val currentSemester: String
+    )
 
     /**
      * Retrieves or generates a secure, random persistent UUID for this physical installation.
@@ -84,6 +97,108 @@ class SecureStorageManager(context: Context) {
 
     fun getCachedUserStatus(): String? {
         return sharedPreferences.getString(KEY_CACHED_USER_STATUS, "pending")
+    }
+
+    fun savePersonalAccountPrefs(
+        userId: String,
+        pushNotificationsEnabled: Boolean,
+        notifyNewMaterials: Boolean,
+        notifyUpcomingMeetings: Boolean,
+        notifyGroupChats: Boolean,
+        showPhoneInProfile: Boolean,
+        showEmailInProfile: Boolean,
+        currentSemester: String
+    ) {
+        if (userId.isBlank()) return
+        sharedPreferences.edit()
+            .putBoolean("${userId}_push_enabled", pushNotificationsEnabled)
+            .putBoolean("${userId}_notify_materials", notifyNewMaterials)
+            .putBoolean("${userId}_notify_meetings", notifyUpcomingMeetings)
+            .putBoolean("${userId}_notify_chats", notifyGroupChats)
+            .putBoolean("${userId}_show_phone", showPhoneInProfile)
+            .putBoolean("${userId}_show_email", showEmailInProfile)
+            .putString("${userId}_semester", currentSemester)
+            .apply()
+    }
+
+    fun loadPersonalAccountPrefs(
+        context: Context,
+        userId: String,
+        defaultPushEnabled: Boolean,
+        defaultNotifyMaterials: Boolean,
+        defaultNotifyMeetings: Boolean,
+        defaultNotifyChats: Boolean,
+        defaultShowPhone: Boolean,
+        defaultShowEmail: Boolean,
+        defaultSemester: String
+    ): EncryptedAccountPrefs {
+        if (userId.isBlank()) {
+            return EncryptedAccountPrefs(
+                defaultPushEnabled,
+                defaultNotifyMaterials,
+                defaultNotifyMeetings,
+                defaultNotifyChats,
+                defaultShowPhone,
+                defaultShowEmail,
+                defaultSemester
+            )
+        }
+
+        // One-time migration from legacy plaintext preferences, then wipe plaintext entries
+        if (!sharedPreferences.contains("${userId}_migrated_v2")) {
+            val legacy = context.applicationContext.getSharedPreferences(LEGACY_PLAINTEXT_PREFS, Context.MODE_PRIVATE)
+            if (legacy.contains("${userId}_push_enabled") || legacy.contains("${userId}_semester")) {
+                savePersonalAccountPrefs(
+                    userId = userId,
+                    pushNotificationsEnabled = legacy.getBoolean("${userId}_push_enabled", defaultPushEnabled),
+                    notifyNewMaterials = legacy.getBoolean("${userId}_notify_materials", defaultNotifyMaterials),
+                    notifyUpcomingMeetings = legacy.getBoolean("${userId}_notify_meetings", defaultNotifyMeetings),
+                    notifyGroupChats = legacy.getBoolean("${userId}_notify_chats", defaultNotifyChats),
+                    showPhoneInProfile = legacy.getBoolean("${userId}_show_phone", defaultShowPhone),
+                    showEmailInProfile = legacy.getBoolean("${userId}_show_email", defaultShowEmail),
+                    currentSemester = legacy.getString("${userId}_semester", defaultSemester) ?: defaultSemester
+                )
+                legacy.edit()
+                    .remove("${userId}_push_enabled")
+                    .remove("${userId}_notify_materials")
+                    .remove("${userId}_notify_meetings")
+                    .remove("${userId}_notify_chats")
+                    .remove("${userId}_show_phone")
+                    .remove("${userId}_show_email")
+                    .remove("${userId}_semester")
+                    .apply()
+            }
+            sharedPreferences.edit().putBoolean("${userId}_migrated_v2", true).apply()
+        }
+
+        return EncryptedAccountPrefs(
+            pushNotificationsEnabled = sharedPreferences.getBoolean("${userId}_push_enabled", defaultPushEnabled),
+            notifyNewMaterials = sharedPreferences.getBoolean("${userId}_notify_materials", defaultNotifyMaterials),
+            notifyUpcomingMeetings = sharedPreferences.getBoolean("${userId}_notify_meetings", defaultNotifyMeetings),
+            notifyGroupChats = sharedPreferences.getBoolean("${userId}_notify_chats", defaultNotifyChats),
+            showPhoneInProfile = sharedPreferences.getBoolean("${userId}_show_phone", defaultShowPhone),
+            showEmailInProfile = sharedPreferences.getBoolean("${userId}_show_email", defaultShowEmail),
+            currentSemester = sharedPreferences.getString("${userId}_semester", defaultSemester) ?: defaultSemester
+        )
+    }
+
+    fun getBookmarkedMaterialIds(): Set<String> {
+        return sharedPreferences.getStringSet(KEY_BOOKMARKED_IDS, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun setMaterialBookmarked(materialId: String, bookmarked: Boolean) {
+        if (materialId.isBlank()) return
+        val updated = getBookmarkedMaterialIds().toMutableSet()
+        if (bookmarked) updated.add(materialId) else updated.remove(materialId)
+        sharedPreferences.edit().putStringSet(KEY_BOOKMARKED_IDS, updated).apply()
+    }
+
+    fun saveGitHubUpdateRepo(repoSlug: String) {
+        sharedPreferences.edit().putString(KEY_GITHUB_UPDATE_REPO, repoSlug.trim()).apply()
+    }
+
+    fun getGitHubUpdateRepo(): String {
+        return sharedPreferences.getString(KEY_GITHUB_UPDATE_REPO, "").orEmpty()
     }
 
     /**

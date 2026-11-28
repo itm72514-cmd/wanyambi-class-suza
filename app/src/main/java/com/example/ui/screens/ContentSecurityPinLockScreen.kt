@@ -59,7 +59,9 @@ fun ContentSecurityPinLockScreen(
 
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var failedAttempts by remember { mutableIntStateOf(0) }
-    var lockoutSecondsRemaining by remember { mutableIntStateOf(0) }
+    var lockoutSecondsRemaining by remember {
+        mutableIntStateOf(viewModel.getGateLockoutSeconds("private_pin").toInt())
+    }
     var showHelpDialog by remember { mutableStateOf(false) }
 
     // Lockout countdown timer
@@ -75,7 +77,12 @@ fun ContentSecurityPinLockScreen(
     }
 
     fun submitPin(pinToVerify: String) {
-        if (lockoutSecondsRemaining > 0) return
+        val currentLock = viewModel.getGateLockoutSeconds("private_pin").toInt()
+        if (currentLock > 0 || lockoutSecondsRemaining > 0) {
+            lockoutSecondsRemaining = maxOf(currentLock, lockoutSecondsRemaining)
+            errorMessage = "PIN imefungiwa kwa usalama. Subiri sekunde $lockoutSecondsRemaining kabla ya kujaribu tena."
+            return
+        }
 
         val trimmed = pinToVerify.trim()
         val isMatch = viewModel.validatePrivateContentPin(trimmed)
@@ -83,13 +90,18 @@ fun ContentSecurityPinLockScreen(
         if (isMatch) {
             errorMessage = null
             failedAttempts = 0
+            lockoutSecondsRemaining = 0
             onAuthorized()
         } else {
             failedAttempts += 1
             enteredPin = ""
             alphanumericInput = ""
 
-            if (failedAttempts >= 3) {
+            val persistentLock = viewModel.getGateLockoutSeconds("private_pin").toInt()
+            if (persistentLock > 0) {
+                lockoutSecondsRemaining = persistentLock
+                errorMessage = "PIN si sahihi mara nyingi! Subiri sekunde $persistentLock kabla ya kujaribu tena."
+            } else if (failedAttempts >= 3) {
                 lockoutSecondsRemaining = 30
                 errorMessage = "PIN si sahihi mara 3! Subiri sekunde 30 kabla ya kujaribu tena."
             } else {

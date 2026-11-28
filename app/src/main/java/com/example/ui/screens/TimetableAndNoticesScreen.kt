@@ -174,6 +174,9 @@ fun TimetableAndNoticesScreen(
             }
             1 -> {
                 // Announcements View
+                val canManageNotices = isAdmin || currentUser?.role == UserRole.CR
+                var showConfirmClearNotices by remember { mutableStateOf(false) }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -207,7 +210,7 @@ fun TimetableAndNoticesScreen(
                                         }
                                     }
                                 }
-                                if (isAdmin) {
+                                if (canManageNotices) {
                                     Spacer(modifier = Modifier.height(10.dp))
                                     Button(
                                         onClick = { showPostNoticeDialog = true },
@@ -219,18 +222,81 @@ fun TimetableAndNoticesScreen(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text("Weka Tangazo Jipya la Darasa", fontWeight = FontWeight.Bold)
                                     }
+                                    if (announcements.isNotEmpty()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { viewModel.deleteOldAnnouncements(7) },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("notices_delete_old_7d_btn")
+                                            ) {
+                                                Icon(Icons.Default.AutoDelete, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Futa ya Siku 7+", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                            OutlinedButton(
+                                                onClick = { showConfirmClearNotices = true },
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = RoseAccent),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("notices_clear_all_btn")
+                                            ) {
+                                                Icon(Icons.Default.DeleteSweep, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Futa Yote", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    items(announcements) { notice ->
-                        AnnouncementItemCard(
-                            announcement = notice,
-                            canDelete = isAdmin,
-                            onDelete = { viewModel.deleteAnnouncement(notice.id) }
-                        )
+                    if (announcements.isEmpty()) {
+                        item {
+                            EmptyStateCard(
+                                title = "Hakuna matangazo kwa sasa",
+                                message = "Matangazo mapya ya darasa yataonekana hapa yakitumwa na uongozi."
+                            )
+                        }
+                    } else {
+                        items(announcements, key = { it.id }) { notice ->
+                            AnnouncementItemCard(
+                                announcement = notice,
+                                canDelete = canManageNotices,
+                                onToggleUrgent = { viewModel.toggleAnnouncementUrgency(notice.id, !notice.isUrgent) },
+                                onDelete = { viewModel.deleteAnnouncement(notice.id) }
+                            )
+                        }
                     }
+                }
+
+                if (showConfirmClearNotices) {
+                    AlertDialog(
+                        onDismissRequest = { showConfirmClearNotices = false },
+                        title = { Text("Futa Matangazo Yote?", fontWeight = FontWeight.Bold) },
+                        text = { Text("Matangazo yote (${announcements.size}) yatafutwa kabisa kwa wanafunzi wote.") },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    viewModel.clearAllAnnouncements()
+                                    showConfirmClearNotices = false
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = RoseAccent)
+                            ) {
+                                Text("Futa Yote")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showConfirmClearNotices = false }) { Text("Ghairi") }
+                        }
+                    )
                 }
             }
             2 -> {
@@ -671,8 +737,16 @@ fun TimetableSlotCard(
 fun AnnouncementItemCard(
     announcement: Announcement,
     canDelete: Boolean,
+    onToggleUrgent: (() -> Unit)? = null,
     onDelete: () -> Unit
 ) {
+    val ageDays = ((System.currentTimeMillis() - announcement.createdAtEpochMs).coerceAtLeast(0L) / (24L * 60L * 60L * 1000L)).toInt()
+    val ageLabel = when {
+        ageDays <= 0 -> announcement.date
+        ageDays == 1 -> "Jana (Siku 1)"
+        else -> "Siku $ageDays zilizopita"
+    }
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceLight),
@@ -722,8 +796,28 @@ fun AnnouncementItemCard(
                 }
 
                 if (canDelete) {
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = "Futa", tint = RoseAccent, modifier = Modifier.size(18.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onToggleUrgent != null) {
+                            IconButton(
+                                onClick = onToggleUrgent,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (announcement.isUrgent) Icons.Default.NotificationsOff else Icons.Default.NotificationsActive,
+                                    contentDescription = if (announcement.isUrgent) "Ondoa alama ya dharura" else "Weka kama dharura",
+                                    tint = if (announcement.isUrgent) AmberGold else TextMutedDark,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("delete_announcement_btn_${announcement.id}")
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = "Futa tangazo", tint = RoseAccent, modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -753,7 +847,7 @@ fun AnnouncementItemCard(
                     style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark, fontWeight = FontWeight.SemiBold)
                 )
                 Text(
-                    text = announcement.date,
+                    text = ageLabel,
                     style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark)
                 )
             }

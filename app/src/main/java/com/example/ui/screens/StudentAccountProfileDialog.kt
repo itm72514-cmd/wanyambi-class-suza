@@ -11,12 +11,16 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,8 +37,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.BuildConfig
 import com.example.data.model.*
 import com.example.data.repository.MediaStorageManager
+import com.example.data.security.AppSecurityGuard
+import com.example.data.service.AppUpdateState
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.MaterialContentViewerDialog
 import com.example.ui.theme.*
@@ -63,10 +70,20 @@ fun StudentAccountProfileDialog(
     val materials by viewModel.materials.collectAsState()
     val courses by viewModel.courses.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
+    val chatMessages by viewModel.chatMessages.collectAsState()
     val isUploading by viewModel.isUploading.collectAsState()
     val uploadProgress by viewModel.uploadProgress.collectAsState()
+    val githubUpdateRepo by viewModel.githubUpdateRepo.collectAsState()
+    val updateState by viewModel.updateState.collectAsState()
+    val securityPosture by viewModel.securityPosture.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshSecurityPosture(context)
+    }
 
     var showEditProfileDialog by remember { mutableStateOf(false) }
+    var showChatPreviewModal by remember { mutableStateOf(false) }
+    var showChangePasswordDialog by remember { mutableStateOf(false) }
     var selectedProfileTab by remember { mutableIntStateOf(0) } // 0 = Wasifu & Masomo, 1 = Arifa za FCM, 2 = Vitu Vilivyohifadhiwa
     var playingVideoMaterial by remember { mutableStateOf<MaterialItem?>(null) }
     var viewingDocumentMaterial by remember { mutableStateOf<MaterialItem?>(null) }
@@ -107,11 +124,16 @@ fun StudentAccountProfileDialog(
                     title = {
                         Column {
                             Text(
-                                text = "Wasifu wa Mwanafunzi (Student Profile)",
+                                text = "Akaunti & Wasifu Wangu",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             )
                             Text(
-                                text = "Akaunti Rasmi ya Mwanafunzi • SUZA",
+                                text = when (currentUser?.role) {
+                                    UserRole.SUPER_ADMIN -> "Super Admin • SUZA"
+                                    UserRole.CO_ADMIN, UserRole.ADMIN -> "Co-Admin • SUZA"
+                                    UserRole.CR -> "Class Rep (CR) • SUZA"
+                                    else -> "Mwanafunzi • SUZA"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark)
                             )
                         }
@@ -122,6 +144,12 @@ fun StudentAccountProfileDialog(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = onOpenNotificationCenter,
+                            modifier = Modifier.testTag("profile_open_notifications_btn")
+                        ) {
+                            Icon(Icons.Default.Notifications, contentDescription = "Fungua Arifa", tint = IndigoPrimary)
+                        }
                         IconButton(
                             onClick = { showEditProfileDialog = true },
                             modifier = Modifier.testTag("edit_profile_action_btn")
@@ -339,6 +367,54 @@ fun StudentAccountProfileDialog(
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 8.dp)
                             )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            // Live WhatsApp Chat Appearance Preview Pill
+                            Surface(
+                                color = EmeraldContainer.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { showChatPreviewModal = true }
+                                    .testTag("chat_profile_preview_pill")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserProfileAvatar(
+                                        name = studentProfile.name,
+                                        role = currentUser?.role ?: UserRole.STUDENT,
+                                        profilePhotoUri = studentProfile.profilePhotoUri,
+                                        avatarId = studentProfile.avatarId,
+                                        size = 34.dp,
+                                        borderColor = EmeraldAccent.copy(alpha = 0.5f)
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Muonekano Wako Kwenye Chat (WhatsApp Preview)",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                color = EmeraldAccent
+                                            )
+                                        )
+                                        Text(
+                                            text = "${studentProfile.name} • ${studentProfile.bio}",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondaryDark),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.ChevronRight,
+                                        contentDescription = "Hakiki wasifu wako kwenye chat",
+                                        tint = EmeraldAccent
+                                    )
+                                }
+                            }
 
                             // Avatar Picker Dialog
                             if (showAvatarPickerDialog) {
@@ -558,6 +634,394 @@ fun StudentAccountProfileDialog(
                                     label = "Kifaa Kilichofungwa (Single Device Lock)",
                                     value = studentProfile.deviceId
                                 )
+                            }
+                        }
+                    }
+
+                    // Real Activity Summary Card
+                    item {
+                        val myChatCount = chatMessages.count { msg ->
+                            currentUser != null && (msg.senderId == currentUser?.id || msg.senderName == currentUser?.name)
+                        }
+                        val offlineDownloadedCount = materials.count { it.isDownloaded }
+
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Text(
+                                    text = "Takwimu Zako za Darasa",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ProfileStatCard(
+                                        label = "Jumbe Zako Chat",
+                                        value = "$myChatCount Jumbe",
+                                        icon = Icons.Default.Forum,
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ProfileStatCard(
+                                        label = "Bookmarks",
+                                        value = "${bookmarkedMaterials.size} Nyenzo",
+                                        icon = Icons.Default.Bookmark,
+                                        tint = AmberGold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ProfileStatCard(
+                                        label = "Zilizopakuliwa Offline",
+                                        value = "$offlineDownloadedCount Faili",
+                                        icon = Icons.Default.DownloadDone,
+                                        tint = EmeraldAccent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    ProfileStatCard(
+                                        label = "Jumla ya Masomo",
+                                        value = "${courses.size} Masomo",
+                                        icon = Icons.Default.LibraryBooks,
+                                        tint = IndigoAccent,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Personal Account Privacy Controls Card
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Default.Visibility, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Faragha ya Akaunti Binafsi (Kwenye Chat)",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                NotificationToggleRow(
+                                    title = "Onyesha Namba ya Simu Kwenye Chat",
+                                    subtitle = "Wenzako wakigusa picha yako kwenye Mazungumzo waone namba yako",
+                                    isChecked = studentProfile.showPhoneInProfile,
+                                    onCheckedChange = { checked ->
+                                        viewModel.updateStudentProfile(studentProfile.copy(showPhoneInProfile = checked))
+                                    }
+                                )
+
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = Color.LightGray.copy(alpha = 0.3f))
+
+                                NotificationToggleRow(
+                                    title = "Onyesha Barua Pepe Kwenye Chat",
+                                    subtitle = "Ruhusu wanafunzi wenzako waone barua pepe yako ya chuo",
+                                    isChecked = studentProfile.showEmailInProfile,
+                                    onCheckedChange = { checked ->
+                                        viewModel.updateStudentProfile(studentProfile.copy(showEmailInProfile = checked))
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    // Account Security & Session Controls Card
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Usalama & Kipindi cha Akaunti",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Kitambulisho cha Kifaa (Device ID)",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = TextMutedDark)
+                                        )
+                                        Text(
+                                            text = studentProfile.deviceId.ifBlank { "Haijasajiliwa" },
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", studentProfile.deviceId))
+                                            viewModel.showNotification("Device ID imenakiliwa!", false)
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Nakili", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { showChangePasswordDialog = true },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("open_change_password_dialog_btn")
+                                    ) {
+                                        Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Badilisha Nenosiri", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            viewModel.logout()
+                                            onDismiss()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = RoseAccent),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_logout_btn")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Toka (Logout)", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Security Posture & Direct GitHub Update Card
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = SurfaceLight),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(20.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Hali ya Usalama & Sasisho (GitHub)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                    Surface(
+                                        color = EmeraldContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "v${BuildConfig.VERSION_NAME}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldAccent,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+
+                                val posture = securityPosture
+                                if (posture != null) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = buildString {
+                                                append(if (posture.isTlsEnforced) "✓ HTTPS/TLS 1.2+ Lazima  " else "⚠ TLS Haipo  ")
+                                                append(if (posture.isEncryptedStorageActive) "✓ AES-256 Keystore  " else "⚠ Keystore Bado  ")
+                                                append(if (posture.isScreenCaptureProtected) "✓ Kinga ya Screenshot" else "• Hali ya Majaribio")
+                                            },
+                                            fontSize = 11.sp,
+                                            color = TextSecondaryDark,
+                                            lineHeight = 16.sp
+                                        )
+                                        posture.riskWarnings.forEach { warning ->
+                                            Text(
+                                                text = "Tahadhari: $warning",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = RoseAccent
+                                            )
+                                        }
+                                    }
+                                }
+
+                                HorizontalDivider(color = Color.LightGray.copy(alpha = 0.25f))
+
+                                if (githubUpdateRepo.isBlank()) {
+                                    Text(
+                                        text = "Chanzo cha sasisho (GitHub) bado hakijaunganishwa na Super Admin.",
+                                        fontSize = 12.sp,
+                                        color = TextSecondaryDark
+                                    )
+                                } else {
+                                    Text(
+                                        text = "Chanzo cha GitHub: $githubUpdateRepo",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = IndigoPrimary
+                                    )
+                                }
+
+                                when (val st = updateState) {
+                                    is AppUpdateState.Checking -> {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = IndigoPrimary)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Inakagua toleo jipya kutoka GitHub...", fontSize = 12.sp, color = IndigoPrimary)
+                                        }
+                                    }
+                                    is AppUpdateState.UpToDate -> {
+                                        Text(
+                                            text = "App iko toleo la hivi punde (v${st.currentVersion}) • Imekaguliwa ${st.checkedAt}",
+                                            fontSize = 12.sp,
+                                            color = EmeraldAccent,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    is AppUpdateState.UpdateAvailable -> {
+                                        Surface(
+                                            color = IndigoContainer,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = "Toleo jipya ${st.release.tagName} linapatikana!",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 13.sp,
+                                                    color = IndigoPrimary
+                                                )
+                                                if (st.release.releaseNotes.isNotBlank()) {
+                                                    Text(
+                                                        text = st.release.releaseNotes,
+                                                        fontSize = 11.sp,
+                                                        color = TextSecondaryDark,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    if (!st.release.apkDownloadUrl.isNullOrBlank()) {
+                                                        Button(
+                                                            onClick = { viewModel.downloadAppUpdate(context) },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            modifier = Modifier.weight(1f).testTag("profile_download_github_update_btn")
+                                                        ) {
+                                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("Pakua APK", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        }
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { viewModel.openUpdateReleaseInBrowser(context, st.release.releasePageUrl) },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text("Fungua GitHub", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    is AppUpdateState.Downloading -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("Inapakua ${st.fileName} (${(st.progress * 100).toInt()}%)...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = IndigoPrimary)
+                                            LinearProgressIndicator(
+                                                progress = { st.progress },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                                                color = EmeraldAccent
+                                            )
+                                        }
+                                    }
+                                    is AppUpdateState.DownloadReady -> {
+                                        Surface(
+                                            color = EmeraldContainer,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = if (st.sha256Verified == true) "✓ APK Imethibitishwa (SHA-256 Sahihi)" else "APK Iko Tayari (${st.fileName})",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = EmeraldAccent
+                                                )
+                                                Text(text = st.savedLocationMessage, fontSize = 11.sp, color = TextSecondaryDark)
+                                                Button(
+                                                    onClick = { viewModel.openDownloadedUpdate(context) },
+                                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.fillMaxWidth().testTag("profile_install_github_update_btn")
+                                                ) {
+                                                    Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Sakinisha Sasisho Sasa", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    is AppUpdateState.Error -> {
+                                        Text(text = st.message, fontSize = 11.sp, color = RoseAccent)
+                                    }
+                                    is AppUpdateState.Idle -> Unit
+                                }
+
+                                OutlinedButton(
+                                    onClick = { viewModel.checkForAppUpdate(silentIfConfigured = false) },
+                                    enabled = updateState !is AppUpdateState.Checking && updateState !is AppUpdateState.Downloading,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_check_github_update_btn")
+                                ) {
+                                    Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Kagua Update (GitHub)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                }
                             }
                         }
                     }
@@ -854,6 +1318,162 @@ fun StudentAccountProfileDialog(
     }
 
     // =========================================================================
+    // WHATSAPP PROFILE PREVIEW MODAL
+    // =========================================================================
+    if (showChatPreviewModal) {
+        ChatMemberProfileDialog(
+            member = ChatMemberPreviewInfo(
+                id = currentUser?.id ?: studentProfile.id,
+                name = studentProfile.name,
+                role = currentUser?.role ?: UserRole.STUDENT,
+                regNumber = studentProfile.regNumber,
+                year = studentProfile.academicYear,
+                bio = studentProfile.bio,
+                specialization = studentProfile.specialization,
+                email = studentProfile.email,
+                phone = studentProfile.phone,
+                avatarId = studentProfile.avatarId,
+                profilePhotoUri = studentProfile.profilePhotoUri,
+                isCurrentUser = true,
+                showPhone = studentProfile.showPhoneInProfile,
+                showEmail = studentProfile.showEmailInProfile
+            ),
+            onEditOwnProfile = { showEditProfileDialog = true },
+            onDismiss = { showChatPreviewModal = false }
+        )
+    }
+
+    // =========================================================================
+    // VERIFIED PASSWORD CHANGE DIALOG
+    // =========================================================================
+    if (showChangePasswordDialog) {
+        var oldPass by remember { mutableStateOf("") }
+        var newPass by remember { mutableStateOf("") }
+        var confirmPass by remember { mutableStateOf("") }
+        var showPassChars by remember { mutableStateOf(false) }
+        var isChanging by remember { mutableStateOf(false) }
+        var errorMsg by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isChanging) showChangePasswordDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.LockReset, contentDescription = null, tint = IndigoPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Badilisha Nenosiri Binafsi", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = "Ingiza nenosiri lako la sasa ili kuthibitisha umiliki wa akaunti kisha weka nenosiri jipya.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                    )
+
+                    OutlinedTextField(
+                        value = oldPass,
+                        onValueChange = { oldPass = it; errorMsg = null },
+                        label = { Text("Nenosiri la Sasa") },
+                        singleLine = true,
+                        visualTransformation = if (showPassChars) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassChars = !showPassChars }) {
+                                Icon(
+                                    imageVector = if (showPassChars) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Onyesha nenosiri"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("change_pass_old_input")
+                    )
+
+                    OutlinedTextField(
+                        value = newPass,
+                        onValueChange = { newPass = it; errorMsg = null },
+                        label = { Text("Nenosiri Jipya (herufi 6+)") },
+                        singleLine = true,
+                        visualTransformation = if (showPassChars) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("change_pass_new_input")
+                    )
+
+                    OutlinedTextField(
+                        value = confirmPass,
+                        onValueChange = { confirmPass = it; errorMsg = null },
+                        label = { Text("Thibitisha Nenosiri Jipya") },
+                        singleLine = true,
+                        visualTransformation = if (showPassChars) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth().testTag("change_pass_confirm_input")
+                    )
+
+                    errorMsg?.let { err ->
+                        Text(
+                            text = err,
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    val userEmail = studentProfile.email.ifBlank { currentUser?.email.orEmpty() }
+                    if (userEmail.isNotBlank()) {
+                        TextButton(
+                            onClick = {
+                                viewModel.sendPasswordReset(userEmail) { _ ->
+                                    showChangePasswordDialog = false
+                                }
+                            },
+                            contentPadding = PaddingValues(0.dp)
+                        ) {
+                            Text("Umesahau? Tuma kiungo cha kubadili kwa Barua Pepe", fontSize = 11.sp, color = IndigoPrimary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when {
+                            oldPass.isBlank() -> errorMsg = "Ingiza nenosiri lako la sasa."
+                            newPass.length < 6 -> errorMsg = "Nenosiri jipya lazima liwe na angalau herufi 6."
+                            newPass != confirmPass -> errorMsg = "Manenosiri mapya hayafanani."
+                            else -> {
+                                isChanging = true
+                                viewModel.changePassword(oldPass, newPass) { ok, msg ->
+                                    isChanging = false
+                                    if (ok) {
+                                        showChangePasswordDialog = false
+                                    } else {
+                                        errorMsg = msg
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    enabled = !isChanging,
+                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                    modifier = Modifier.testTag("change_pass_submit_btn")
+                ) {
+                    if (isChanging) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text("Thibitisha & Badilisha", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!isChanging) showChangePasswordDialog = false }) {
+                    Text("Ghairi")
+                }
+            }
+        )
+    }
+
+    // =========================================================================
     // EDIT STUDENT PROFILE MODAL
     // =========================================================================
     if (showEditProfileDialog) {
@@ -861,17 +1481,17 @@ fun StudentAccountProfileDialog(
         var editPhone by remember { mutableStateOf(studentProfile.phone) }
         var editBio by remember { mutableStateOf(studentProfile.bio) }
         var editSpecialization by remember { mutableStateOf(studentProfile.specialization) }
+        var editSemester by remember { mutableStateOf(studentProfile.currentSemester) }
+        var editShowPhone by remember { mutableStateOf(studentProfile.showPhoneInProfile) }
+        var editShowEmail by remember { mutableStateOf(studentProfile.showEmailInProfile) }
 
-        var editNewPassword by remember { mutableStateOf("") }
-        var editConfirmPassword by remember { mutableStateOf("") }
-        var showPassword by remember { mutableStateOf(false) }
-        var passwordErrorMessage by remember { mutableStateOf<String?>(null) }
+        val semesterOptions = listOf("Y1S1", "Y1S2", "Y2S1", "Y2S2", "Y3S1", "Y3S2")
 
         AlertDialog(
             onDismissRequest = { showEditProfileDialog = false },
             title = {
                 Text(
-                    text = "Hariri Wasifu & Nenosiri Binafsi",
+                    text = "Hariri Wasifu & Taarifa Binafsi",
                     fontWeight = FontWeight.Bold,
                     fontSize = 16.sp
                 )
@@ -879,12 +1499,14 @@ fun StudentAccountProfileDialog(
             text = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
                 ) {
                     OutlinedTextField(
                         value = editName,
                         onValueChange = { editName = it },
-                        label = { Text("Jina Kamili la Mwanafunzi") },
+                        label = { Text("Jina Kamili") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("edit_profile_name_input")
                     )
@@ -908,82 +1530,78 @@ fun StudentAccountProfileDialog(
                     OutlinedTextField(
                         value = editBio,
                         onValueChange = { editBio = it },
-                        label = { Text("Kuhusu Wewe (Bio)") },
+                        label = { Text("Kuhusu Wewe (Bio ya Chat)") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth().testTag("edit_profile_bio_input")
                     )
 
-                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.4f))
-
                     Text(
-                        text = "🔒 Badilisha Nenosiri Binafsi la Kuingilia:",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                        text = "Muhula wa Masomo (Semester):",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = IndigoPrimary)
                     )
-
-                    OutlinedTextField(
-                        value = editNewPassword,
-                        onValueChange = {
-                            editNewPassword = it
-                            passwordErrorMessage = null
-                        },
-                        label = { Text("Nenosiri Jipya (Acha tupu kama hutaki kubadili)") },
-                        singleLine = true,
-                        visualTransformation = if (showPassword) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = null
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().testTag("edit_profile_new_password_input")
-                    )
-
-                    if (editNewPassword.isNotBlank()) {
-                        OutlinedTextField(
-                            value = editConfirmPassword,
-                            onValueChange = {
-                                editConfirmPassword = it
-                                passwordErrorMessage = null
-                            },
-                            label = { Text("Thibitisha Nenosiri Jipya") },
-                            singleLine = true,
-                            visualTransformation = if (showPassword) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth().testTag("edit_profile_confirm_password_input")
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        semesterOptions.forEach { sem ->
+                            FilterChip(
+                                selected = editSemester == sem,
+                                onClick = { editSemester = sem },
+                                label = { Text(sem, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
                     }
 
-                    passwordErrorMessage?.let { err ->
-                        Text(
-                            text = err,
-                            color = MaterialTheme.colorScheme.error,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.4f))
+
+                    NotificationToggleRow(
+                        title = "Onyesha Namba Kwenye Chat",
+                        subtitle = "Wenzako waone namba yako kwenye Mazungumzo",
+                        isChecked = editShowPhone,
+                        onCheckedChange = { editShowPhone = it }
+                    )
+
+                    NotificationToggleRow(
+                        title = "Onyesha Barua Pepe Kwenye Chat",
+                        subtitle = "Wenzako waone barua pepe yako ya chuo",
+                        isChecked = editShowEmail,
+                        onCheckedChange = { editShowEmail = it }
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            showEditProfileDialog = false
+                            showChangePasswordDialog = true
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Badilisha Nenosiri la Akaunti", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
                     }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        if (editNewPassword.isNotBlank()) {
-                            if (editNewPassword.length < 8) {
-                                passwordErrorMessage = "Nenosiri lazima liwe na angalau herufi 8."
-                                return@Button
-                            }
-                            if (editNewPassword != editConfirmPassword) {
-                                passwordErrorMessage = "Manenosiri hayafanani! Tafadhali thibitisha vizuri."
-                                return@Button
-                            }
-                            viewModel.updatePersonalPassword(editNewPassword)
-                        }
+                        val derivedYear = editSemester.removePrefix("Y").substringBefore("S").toIntOrNull()
+                            ?: studentProfile.academicYear
+                        val updatedCoursesCount = courses.count { it.semesterId == editSemester }
+                            .takeIf { it > 0 } ?: studentProfile.enrolledCoursesCount
 
                         val updated = studentProfile.copy(
                             name = editName.trim().ifEmpty { studentProfile.name },
                             phone = editPhone.trim().ifEmpty { studentProfile.phone },
                             bio = editBio.trim().ifEmpty { studentProfile.bio },
-                            specialization = editSpecialization.trim().ifEmpty { studentProfile.specialization }
+                            specialization = editSpecialization.trim().ifEmpty { studentProfile.specialization },
+                            currentSemester = editSemester,
+                            academicYear = derivedYear,
+                            enrolledCoursesCount = updatedCoursesCount,
+                            showPhoneInProfile = editShowPhone,
+                            showEmailInProfile = editShowEmail
                         )
                         viewModel.updateStudentProfile(updated)
                         showEditProfileDialog = false
@@ -1059,7 +1677,8 @@ fun ProfileAvatarSelectionDialog(
     uploadProgress: Float = 0f,
     onPickGalleryPhoto: ((Uri) -> Unit)? = null
 ) {
-    var customUrl by remember { mutableStateOf(if (currentAvatarUri?.startsWith("http") == true) currentAvatarUri else "") }
+    var customUrl by remember { mutableStateOf(if (currentAvatarUri?.startsWith("https://", ignoreCase = true) == true) currentAvatarUri else "") }
+    var urlError by remember { mutableStateOf<String?>(null) }
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
@@ -1175,16 +1794,23 @@ fun ProfileAvatarSelectionDialog(
 
                 HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
 
-                // Custom Image URL Input
+                // Custom Image URL Input (Strict HTTPS + SSRF validated)
                 Text(
-                    text = "Au weka kiungo (URL) ya picha yako:",
+                    text = "Au weka kiungo salama (HTTPS) ya picha yako:",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
 
                 OutlinedTextField(
                     value = customUrl,
-                    onValueChange = { customUrl = it },
+                    onValueChange = {
+                        customUrl = it
+                        urlError = null
+                    },
                     placeholder = { Text("https://example.com/picha.jpg", fontSize = 12.sp) },
+                    isError = urlError != null,
+                    supportingText = urlError?.let { err ->
+                        { Text(err, color = RoseAccent, fontSize = 11.sp) }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("custom_avatar_url_input")
                 )
@@ -1193,9 +1819,16 @@ fun ProfileAvatarSelectionDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (customUrl.isNotBlank()) {
-                        onSelectAvatar(customUrl.trim())
-                    }
+                    val result = AppSecurityGuard.validateHttpsUrl(customUrl)
+                    result.fold(
+                        onSuccess = { validHttpsUrl ->
+                            urlError = null
+                            onSelectAvatar(validHttpsUrl)
+                        },
+                        onFailure = { err ->
+                            urlError = err.message ?: "Tumia kiungo halali cha HTTPS pekee."
+                        }
+                    )
                 },
                 enabled = customUrl.isNotBlank() && !isUploading,
                 colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary)

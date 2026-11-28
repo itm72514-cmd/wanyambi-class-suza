@@ -15,7 +15,7 @@ interface AcademicHierarchyDao {
     @Query("SELECT * FROM academic_years WHERE yearNumber = :yearNumber")
     fun getYearWithSemesters(yearNumber: Int): Flow<YearWithSemesters?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertYears(years: List<AcademicYearEntity>)
 
     // --- Level 2: 6 Semesters ---
@@ -32,7 +32,7 @@ interface AcademicHierarchyDao {
     @Query("SELECT * FROM semesters WHERE semesterId = :semesterId")
     fun getSemesterWithSubjects(semesterId: String): Flow<SemesterWithSubjects?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSemesters(semesters: List<SemesterEntity>)
 
     // --- Level 3: Subjects / Courses ---
@@ -46,10 +46,10 @@ interface AcademicHierarchyDao {
     @Query("SELECT * FROM subjects WHERE subjectId = :subjectId")
     fun getSubjectWithMaterials(subjectId: String): Flow<SubjectWithMaterials?>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSubject(subject: SubjectEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertSubjects(subjects: List<SubjectEntity>)
 
     @Update
@@ -80,10 +80,10 @@ interface AcademicHierarchyDao {
     @Query("SELECT * FROM study_materials WHERE isBookmarked = 1 ORDER BY uploadedAt DESC")
     fun getBookmarkedMaterials(): Flow<List<StudyMaterialEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertMaterial(material: StudyMaterialEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertMaterials(materials: List<StudyMaterialEntity>)
 
     @Update
@@ -118,10 +118,10 @@ interface AcademicHierarchyDao {
     @Query("SELECT * FROM class_meetings ORDER BY scheduledDateEpochMs ASC")
     fun getAllMeetings(): Flow<List<MeetingEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertMeeting(meeting: MeetingEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Upsert
     suspend fun insertMeetings(meetings: List<MeetingEntity>)
 
     @Update
@@ -135,5 +135,18 @@ interface AcademicHierarchyDao {
 
     @Query("UPDATE class_meetings SET isCompleted = :isCompleted WHERE meetingId = :meetingId")
     suspend fun updateMeetingCompletedStatus(meetingId: String, isCompleted: Boolean)
+
+    @Transaction
+    suspend fun seedAcademicHierarchy(
+        years: List<AcademicYearEntity>,
+        semesters: List<SemesterEntity>,
+        subjects: List<SubjectEntity>,
+        materials: List<StudyMaterialEntity>
+    ) {
+        insertYears(years)
+        insertSemesters(semesters)
+        insertSubjects(subjects)
+        insertMaterials(materials)
+    }
 }
 

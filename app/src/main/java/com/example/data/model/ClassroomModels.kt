@@ -100,7 +100,9 @@ data class StudentProfile(
     val joinedDate: String = "2026",
     val avatarColorHex: Long = 0xFF10B981,
     val avatarId: String = "avatar_cow",
-    val profilePhotoUri: String? = null
+    val profilePhotoUri: String? = null,
+    val showPhoneInProfile: Boolean = false,
+    val showEmailInProfile: Boolean = true
 )
 
 @IgnoreExtraProperties
@@ -295,7 +297,12 @@ data class StudentMember(
     val joinedDate: String,
     val avatarColorHex: Long = 0xFF10B981,
     val avatarId: String = "avatar_cow",
-    val profilePhotoUri: String? = null
+    val profilePhotoUri: String? = null,
+    val bio: String = "",
+    val specialization: String = "",
+    val phone: String = "",
+    val showPhoneInProfile: Boolean = false,
+    val showEmailInProfile: Boolean = true
 )
 
 data class Announcement(
@@ -304,7 +311,8 @@ data class Announcement(
     val content: String,
     val date: String,
     val isUrgent: Boolean,
-    val author: String
+    val author: String,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
 )
 
 data class TimetableSlot(
