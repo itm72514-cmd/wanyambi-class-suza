@@ -22,8 +22,10 @@ import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.Source
 import com.google.firebase.storage.FirebaseStorage
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -245,6 +247,18 @@ class ClassroomRepository(
     private val _transcripts = MutableStateFlow<List<MeetingTranscript>>(emptyList())
     val transcripts: StateFlow<List<MeetingTranscript>> = _transcripts.asStateFlow()
 
+    private val _meetingParticipants = MutableStateFlow<List<MeetingParticipant>>(emptyList())
+    val meetingParticipants: StateFlow<List<MeetingParticipant>> = _meetingParticipants.asStateFlow()
+
+    private val _meetingAudioChunks = MutableStateFlow<List<MeetingAudioChunk>>(emptyList())
+    val meetingAudioChunks: StateFlow<List<MeetingAudioChunk>> = _meetingAudioChunks.asStateFlow()
+
+    private val _meetingVideoFrames = MutableStateFlow<List<MeetingVideoFrame>>(emptyList())
+    val meetingVideoFrames: StateFlow<List<MeetingVideoFrame>> = _meetingVideoFrames.asStateFlow()
+
+    private val _currentMeetingParticipant = MutableStateFlow<MeetingParticipant?>(null)
+    val currentMeetingParticipant: StateFlow<MeetingParticipant?> = _currentMeetingParticipant.asStateFlow()
+
     private val _students = MutableStateFlow<List<StudentMember>>(emptyList())
     val students: StateFlow<List<StudentMember>> = _students.asStateFlow()
 
@@ -263,7 +277,15 @@ class ClassroomRepository(
     private val _isUploading = MutableStateFlow(false)
     val isUploading: StateFlow<Boolean> = _isUploading.asStateFlow()
 
+    private val safeIoScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, throwable ->
+            Log.w("ClassroomRepository", "Background coroutine error handled safely: ${throwable.message}")
+        }
+    )
+
     private val realtimeListeners = mutableListOf<ListenerRegistration>()
+    private val roomRealtimeListeners = mutableListOf<ListenerRegistration>()
+    private var activeObservedMeetingId: String? = null
 
     private fun hasFirestoreConfigured(): Boolean =
         (!configuredDatabaseId.isNullOrBlank() || customFirestore != null)
@@ -318,7 +340,7 @@ class ClassroomRepository(
 
     private fun launchCloudWrite(tag: String, block: suspend (FirebaseFirestore) -> Unit) {
         if (!isCloudSessionActive()) return
-        CoroutineScope(Dispatchers.IO).launch {
+        safeIoScope.launch {
             try {
                 block(getConfiguredFirestore())
             } catch (e: Exception) {
@@ -720,7 +742,7 @@ class ClassroomRepository(
         }
 
         // Attempt async login in background
-        CoroutineScope(Dispatchers.IO).launch {
+        safeIoScope.launch {
             loginWithFirebase(trimmedEmail, trimmedPass)
         }
 
@@ -871,7 +893,7 @@ class ClassroomRepository(
         year: Int = 1,
         profilePhotoUri: String? = null
     ): Pair<AuthResultType, String> {
-        CoroutineScope(Dispatchers.IO).launch {
+        safeIoScope.launch {
             registerStudentSecure(name, email, regNumber, password, year, "avatar_cow", true)
         }
         return Pair(
@@ -947,7 +969,7 @@ class ClassroomRepository(
 
     fun updatePersonalPassword(newPass: String) {
         val user = auth.currentUser ?: return
-        CoroutineScope(Dispatchers.IO).launch {
+        safeIoScope.launch {
             try {
                 user.updatePassword(newPass).await()
             } catch (e: Exception) {
@@ -1082,7 +1104,7 @@ class ClassroomRepository(
 
         // 2. If staff/admin, sync full student & staff directory and publish public chat profiles
         if (user.role.isAdmin) {
-            CoroutineScope(Dispatchers.IO).launch {
+            safeIoScope.launch {
                 seedAcademicCurriculumIfEmpty(firestore, fRepo)
                 refreshUsersFromFirestore(firestore)
             }
@@ -1091,7 +1113,7 @@ class ClassroomRepository(
                     if (snapshot != null) {
                         val mapped = mapSnapshotToStudents(snapshot.documents)
                         _students.value = mapped
-                        CoroutineScope(Dispatchers.IO).launch {
+                        safeIoScope.launch {
                             publishMemberDirectoryToFirestore(firestore, mapped)
                         }
                     }
@@ -1489,6 +1511,7 @@ class ClassroomRepository(
     }
 
     fun logout() {
+        stopObservingMeetingRoom()
         stopRealtimeSync()
         auth.signOut()
         secureStorage?.clearSession()
@@ -1596,7 +1619,7 @@ class ClassroomRepository(
                 StudentStatus.BLOCKED -> "blocked"
                 StudentStatus.PENDING -> "pending"
             }
-            CoroutineScope(Dispatchers.IO).launch {
+            safeIoScope.launch {
                 try {
                     getConfiguredFirestore().collection("users").document(studentId)
                         .update("status", firestoreStatus)
@@ -2194,7 +2217,7 @@ class ClassroomRepository(
             return
         }
 
-        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        val workScope = scope ?: safeIoScope
         _materials.value = _materials.value.map {
             if (it.id == materialId) it.copy(downloadProgress = 0.05f) else it
         }
@@ -2245,7 +2268,7 @@ class ClassroomRepository(
             onComplete(false, "Hifadhi ya kifaa haipo tayari.")
             return
         }
-        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        val workScope = scope ?: safeIoScope
         _materials.value = _materials.value.map {
             if (it.id == material.id) it.copy(downloadProgress = 0.08f) else it
         }
@@ -2497,7 +2520,8 @@ class ClassroomRepository(
         courseCode: String? = null,
         scheduledDateEpochMs: Long = 0L,
         context: Context? = null,
-        scope: CoroutineScope? = null
+        scope: CoroutineScope? = null,
+        requireHostApproval: Boolean = false
     ) {
         if (!hasStaffOrCrPrivilege()) return
         val user = _currentUser.value
@@ -2517,7 +2541,8 @@ class ClassroomRepository(
             timeDisplay = time,
             courseCode = courseCode,
             scheduledDateEpochMs = effectiveEpoch,
-            createdByRole = user?.role ?: UserRole.ADMIN
+            createdByRole = user?.role ?: UserRole.ADMIN,
+            requireHostApproval = requireHostApproval
         )
         val updatedList = (_meetings.value + newMeeting).sortedBy { it.scheduledDateEpochMs }
         _meetings.value = updatedList
@@ -2570,6 +2595,495 @@ class ClassroomRepository(
                 .document(meetingId)
                 .update(mapOf("isCompleted" to isCompleted, "isLive" to false))
                 .await()
+        }
+    }
+
+    // =========================================================================
+    // LIVE MEETING ROOM: HOST LOBBY, PARTICIPANTS, AUDIO & CAMERA STREAMS
+    // =========================================================================
+
+    private fun localParticipantIdentity(): Triple<String, String, UserRole> {
+        val user = _currentUser.value
+        val uid = user?.id?.takeIf { it.isNotBlank() } ?: "local_test_user"
+        val name = user?.name?.takeIf { it.isNotBlank() } ?: "Mshiriki wa Darasa"
+        val role = user?.role ?: if (isLocalTestHarness()) UserRole.ADMIN else UserRole.STUDENT
+        return Triple(uid, name, role)
+    }
+
+    private fun refreshSelfMeetingParticipant(meetingId: String) {
+        val (uid, _, _) = localParticipantIdentity()
+        _currentMeetingParticipant.value = _meetingParticipants.value.find {
+            it.meetingId == meetingId && it.userId == uid
+        }
+    }
+
+    fun startObservingMeetingRoom(meetingId: String) {
+        if (activeObservedMeetingId == meetingId && roomRealtimeListeners.isNotEmpty()) return
+        stopObservingMeetingRoom()
+        activeObservedMeetingId = meetingId
+
+        if (!isCloudSessionActive()) {
+            refreshSelfMeetingParticipant(meetingId)
+            return
+        }
+
+        val fs = getConfiguredFirestore()
+        val fRepo = FirestoreClassroomRepository(customFirestore = fs)
+        val meetingDoc = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId)
+
+        roomRealtimeListeners.add(
+            meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Meeting participants sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.participantFromMap(doc.id, it) }
+                        }.sortedWith(compareBy({ it.status.ordinal }, { it.joinedAtEpochMs }))
+                        _meetingParticipants.value = list
+                        refreshSelfMeetingParticipant(meetingId)
+                    }
+                }
+        )
+
+        roomRealtimeListeners.add(
+            meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_AUDIO_CHUNKS)
+                .orderBy("timestampEpochMs", Query.Direction.DESCENDING)
+                .limit(20)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Meeting audio sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.audioChunkFromMap(doc.id, it) }
+                        }.sortedBy { it.timestampEpochMs }
+                        _meetingAudioChunks.value = list
+                    }
+                }
+        )
+
+        roomRealtimeListeners.add(
+            meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_VIDEO_FRAMES)
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Meeting video sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
+                    if (snapshot != null) {
+                        val list = snapshot.documents.mapNotNull { doc ->
+                            doc.data?.let { fRepo.videoFrameFromMap(doc.id, it) }
+                        }
+                        _meetingVideoFrames.value = list
+                    }
+                }
+        )
+    }
+
+    fun stopObservingMeetingRoom() {
+        roomRealtimeListeners.forEach { runCatching { it.remove() } }
+        roomRealtimeListeners.clear()
+        activeObservedMeetingId = null
+        _meetingParticipants.value = emptyList()
+        _meetingAudioChunks.value = emptyList()
+        _meetingVideoFrames.value = emptyList()
+        _currentMeetingParticipant.value = null
+    }
+
+    fun joinMeetingRoom(meeting: ClassMeeting) {
+        val (uid, name, role) = localParticipantIdentity()
+        val isHostOrStaff = role.isAdmin || role == UserRole.CR
+        val initialStatus = if (isHostOrStaff || !meeting.requireHostApproval) {
+            MeetingParticipantStatus.ADMITTED
+        } else {
+            MeetingParticipantStatus.WAITING
+        }
+
+        val now = System.currentTimeMillis()
+        val existingLocal = _meetingParticipants.value.find { it.meetingId == meeting.id && it.userId == uid }
+        val localEntry = if (existingLocal != null) {
+            existingLocal.copy(
+                name = name,
+                role = role,
+                status = if (isHostOrStaff) MeetingParticipantStatus.ADMITTED else existingLocal.status,
+                lastActiveEpochMs = now
+            )
+        } else {
+            MeetingParticipant(
+                id = uid,
+                meetingId = meeting.id,
+                userId = uid,
+                name = name,
+                role = role,
+                status = initialStatus,
+                isMicOn = false,
+                isCameraOn = false,
+                isMicAllowed = true,
+                isCameraAllowed = true,
+                isHandRaised = false,
+                isSpeaking = false,
+                liveCaption = "",
+                joinedAtEpochMs = now,
+                lastActiveEpochMs = now
+            )
+        }
+        _meetingParticipants.value = _meetingParticipants.value
+            .filterNot { it.meetingId == meeting.id && it.userId == uid } + localEntry
+        _currentMeetingParticipant.value = localEntry
+
+        launchCloudWrite("joinMeetingRoom") { fs ->
+            val fRepo = FirestoreClassroomRepository(customFirestore = fs)
+            val partRef = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meeting.id)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(uid)
+
+            val snapshot = runCatching { partRef.get().await() }.getOrNull()
+            if (snapshot != null && snapshot.exists()) {
+                val remoteStatus = (snapshot.getString("status") ?: "").trim().lowercase()
+                if (!isHostOrStaff && remoteStatus == "denied") {
+                    val mapped = snapshot.data?.let { fRepo.participantFromMap(snapshot.id, it) }
+                    if (mapped != null) {
+                        _meetingParticipants.value = _meetingParticipants.value
+                            .filterNot { it.userId == uid } + mapped
+                        _currentMeetingParticipant.value = mapped
+                    }
+                    return@launchCloudWrite
+                }
+                if (isHostOrStaff) {
+                    partRef.set(fRepo.participantToMap(localEntry), SetOptions.merge()).await()
+                } else {
+                    partRef.update(
+                        mapOf(
+                            "name" to name,
+                            "role" to role.name,
+                            "isMicOn" to false,
+                            "isCameraOn" to false,
+                            "isSpeaking" to false,
+                            "lastActiveEpochMs" to System.currentTimeMillis()
+                        )
+                    ).await()
+                }
+            } else {
+                partRef.set(fRepo.participantToMap(localEntry)).await()
+            }
+        }
+    }
+
+    fun leaveMeetingRoom(meetingId: String) {
+        val (uid, _, _) = localParticipantIdentity()
+        val self = _meetingParticipants.value.find { it.meetingId == meetingId && it.userId == uid }
+        _meetingParticipants.value = _meetingParticipants.value.filterNot {
+            it.meetingId == meetingId && it.userId == uid
+        }
+        _currentMeetingParticipant.value = null
+        _meetingVideoFrames.value = _meetingVideoFrames.value.filterNot { it.senderId == uid }
+
+        launchCloudWrite("leaveMeetingRoom") { fs ->
+            val meetingDoc = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId)
+            runCatching {
+                meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_VIDEO_FRAMES)
+                    .document(uid)
+                    .delete()
+                    .await()
+            }
+            val partRef = meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS).document(uid)
+            if (self?.status == MeetingParticipantStatus.DENIED) {
+                runCatching {
+                    partRef.update(
+                        mapOf(
+                            "isMicOn" to false,
+                            "isCameraOn" to false,
+                            "isSpeaking" to false,
+                            "lastActiveEpochMs" to System.currentTimeMillis()
+                        )
+                    ).await()
+                }
+            } else {
+                runCatching { partRef.delete().await() }
+            }
+        }
+    }
+
+    fun toggleMeetingAdmissionMode(meetingId: String, requireHostApproval: Boolean) {
+        if (!hasStaffOrCrPrivilege()) return
+        _meetings.value = _meetings.value.map {
+            if (it.id == meetingId) it.copy(requireHostApproval = requireHostApproval) else it
+        }
+        launchCloudWrite("toggleMeetingAdmissionMode") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .update("requireHostApproval", requireHostApproval)
+                .await()
+        }
+    }
+
+    fun admitParticipant(meetingId: String, userId: String) {
+        if (!hasStaffOrCrPrivilege()) return
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.userId == userId) {
+                it.copy(status = MeetingParticipantStatus.ADMITTED)
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+        launchCloudWrite("admitParticipant") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(userId)
+                .update("status", "admitted")
+                .await()
+        }
+    }
+
+    fun admitAllParticipants(meetingId: String) {
+        if (!hasStaffOrCrPrivilege()) return
+        val waitingIds = _meetingParticipants.value
+            .filter { it.meetingId == meetingId && it.status == MeetingParticipantStatus.WAITING }
+            .map { it.userId }
+        if (waitingIds.isEmpty()) return
+
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.status == MeetingParticipantStatus.WAITING) {
+                it.copy(status = MeetingParticipantStatus.ADMITTED)
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+
+        launchCloudWrite("admitAllParticipants") { fs ->
+            val partCol = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+            waitingIds.forEach { uid ->
+                runCatching { partCol.document(uid).update("status", "admitted").await() }
+            }
+        }
+    }
+
+    fun denyParticipant(meetingId: String, userId: String) {
+        if (!hasStaffOrCrPrivilege()) return
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.userId == userId) {
+                it.copy(
+                    status = MeetingParticipantStatus.DENIED,
+                    isMicOn = false,
+                    isCameraOn = false,
+                    isSpeaking = false
+                )
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+        launchCloudWrite("denyParticipant") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(userId)
+                .update(
+                    mapOf(
+                        "status" to "denied",
+                        "isMicOn" to false,
+                        "isCameraOn" to false,
+                        "isSpeaking" to false
+                    )
+                )
+                .await()
+        }
+    }
+
+    fun setParticipantMicAllowed(meetingId: String, userId: String, allowed: Boolean) {
+        if (!hasStaffOrCrPrivilege()) return
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.userId == userId) {
+                it.copy(
+                    isMicAllowed = allowed,
+                    isMicOn = if (!allowed) false else it.isMicOn,
+                    isSpeaking = if (!allowed) false else it.isSpeaking
+                )
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+        launchCloudWrite("setParticipantMicAllowed") { fs ->
+            val updates = mutableMapOf<String, Any>("isMicAllowed" to allowed)
+            if (!allowed) {
+                updates["isMicOn"] = false
+                updates["isSpeaking"] = false
+            }
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(userId)
+                .update(updates)
+                .await()
+        }
+    }
+
+    fun setParticipantCameraAllowed(meetingId: String, userId: String, allowed: Boolean) {
+        if (!hasStaffOrCrPrivilege()) return
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.userId == userId) {
+                it.copy(
+                    isCameraAllowed = allowed,
+                    isCameraOn = if (!allowed) false else it.isCameraOn
+                )
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+        launchCloudWrite("setParticipantCameraAllowed") { fs ->
+            val updates = mutableMapOf<String, Any>("isCameraAllowed" to allowed)
+            if (!allowed) {
+                updates["isCameraOn"] = false
+            }
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(userId)
+                .update(updates)
+                .await()
+        }
+    }
+
+    fun updateSelfMediaState(
+        meetingId: String,
+        isMicOn: Boolean? = null,
+        isCameraOn: Boolean? = null,
+        isHandRaised: Boolean? = null,
+        isSpeaking: Boolean? = null,
+        liveCaption: String? = null
+    ) {
+        val (uid, _, _) = localParticipantIdentity()
+        val now = System.currentTimeMillis()
+        _meetingParticipants.value = _meetingParticipants.value.map {
+            if (it.meetingId == meetingId && it.userId == uid) {
+                it.copy(
+                    isMicOn = isMicOn ?: it.isMicOn,
+                    isCameraOn = isCameraOn ?: it.isCameraOn,
+                    isHandRaised = isHandRaised ?: it.isHandRaised,
+                    isSpeaking = isSpeaking ?: it.isSpeaking,
+                    liveCaption = liveCaption ?: it.liveCaption,
+                    lastActiveEpochMs = now
+                )
+            } else it
+        }
+        refreshSelfMeetingParticipant(meetingId)
+
+        val updates = mutableMapOf<String, Any>("lastActiveEpochMs" to now)
+        if (isMicOn != null) updates["isMicOn"] = isMicOn
+        if (isCameraOn != null) updates["isCameraOn"] = isCameraOn
+        if (isHandRaised != null) updates["isHandRaised"] = isHandRaised
+        if (isSpeaking != null) updates["isSpeaking"] = isSpeaking
+        if (liveCaption != null) updates["liveCaption"] = liveCaption
+
+        launchCloudWrite("updateSelfMediaState") { fs ->
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+                .document(uid)
+                .update(updates)
+                .await()
+        }
+    }
+
+    fun publishMeetingAudioChunk(
+        meetingId: String,
+        audioBase64: String,
+        rmsLevel: Float,
+        seq: Long,
+        captionText: String = ""
+    ) {
+        if (audioBase64.isBlank()) return
+        val (uid, name, _) = localParticipantIdentity()
+        val now = System.currentTimeMillis()
+        val chunkId = "${uid}_${seq}_${now}"
+        val chunk = MeetingAudioChunk(
+            id = chunkId,
+            meetingId = meetingId,
+            senderId = uid,
+            senderName = name,
+            seq = seq,
+            sampleRate = 8000,
+            encoding = "ulaw8",
+            audioBase64 = audioBase64,
+            rmsLevel = rmsLevel,
+            captionText = captionText,
+            timestampEpochMs = now
+        )
+        _meetingAudioChunks.value = (_meetingAudioChunks.value + chunk).takeLast(20)
+
+        launchCloudWrite("publishMeetingAudioChunk") { fs ->
+            val audioCol = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_AUDIO_CHUNKS)
+            val payload = mapOf(
+                "id" to chunkId,
+                "meetingId" to meetingId,
+                "senderId" to uid,
+                "senderName" to name,
+                "seq" to seq,
+                "sampleRate" to 8000,
+                "encoding" to "ulaw8",
+                "audioBase64" to audioBase64,
+                "rmsLevel" to rmsLevel,
+                "captionText" to captionText,
+                "timestampEpochMs" to now
+            )
+            audioCol.document(chunkId).set(payload).await()
+
+            // Trim sender's old audio chunks (> 15 seconds old) to keep collection compact
+            val cutoff = now - 15_000L
+            runCatching {
+                val oldDocs = audioCol
+                    .whereEqualTo("senderId", uid)
+                    .whereLessThan("timestampEpochMs", cutoff)
+                    .get()
+                    .await()
+                oldDocs.documents.forEach { d -> runCatching { d.reference.delete().await() } }
+            }
+        }
+    }
+
+    fun publishMeetingVideoFrame(
+        meetingId: String,
+        frameBase64: String,
+        isCameraOn: Boolean,
+        seq: Long
+    ) {
+        val (uid, name, _) = localParticipantIdentity()
+        val now = System.currentTimeMillis()
+        val frame = MeetingVideoFrame(
+            id = uid,
+            meetingId = meetingId,
+            senderId = uid,
+            senderName = name,
+            frameBase64 = frameBase64,
+            isCameraOn = isCameraOn,
+            width = 240,
+            height = 180,
+            seq = seq,
+            timestampEpochMs = now
+        )
+        _meetingVideoFrames.value = _meetingVideoFrames.value.filterNot { it.senderId == uid } + frame
+
+        launchCloudWrite("publishMeetingVideoFrame") { fs ->
+            val frameRef = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_VIDEO_FRAMES)
+                .document(uid)
+            val payload = mapOf(
+                "id" to uid,
+                "meetingId" to meetingId,
+                "senderId" to uid,
+                "senderName" to name,
+                "frameBase64" to frameBase64,
+                "isCameraOn" to isCameraOn,
+                "width" to 240,
+                "height" to 180,
+                "seq" to seq,
+                "timestampEpochMs" to now
+            )
+            frameRef.set(payload).await()
         }
     }
 
@@ -2662,7 +3176,7 @@ class ClassroomRepository(
 
         _transcripts.value = listOf(transcript) + _transcripts.value
 
-        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        val workScope = scope ?: safeIoScope
         workScope.launch {
             try {
                 if (hasFirestoreConfigured()) {
@@ -2680,7 +3194,7 @@ class ClassroomRepository(
     fun deleteMeetingTranscript(transcriptId: String, scope: CoroutineScope? = null) {
         _transcripts.value = _transcripts.value.filter { it.id != transcriptId }
 
-        val workScope = scope ?: CoroutineScope(Dispatchers.IO)
+        val workScope = scope ?: safeIoScope
         workScope.launch {
             try {
                 if (hasFirestoreConfigured()) {

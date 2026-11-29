@@ -59,6 +59,9 @@ class FirestoreClassroomRepository(
         const val COLLECTION_CHAT = "chat_messages"
         const val COLLECTION_TRANSCRIPTS = "meeting_transcripts"
         const val COLLECTION_SETTINGS = "class_settings"
+        const val SUBCOLLECTION_PARTICIPANTS = "participants"
+        const val SUBCOLLECTION_AUDIO_CHUNKS = "audio_chunks"
+        const val SUBCOLLECTION_VIDEO_FRAMES = "video_frames"
     }
 
     // =========================================================================
@@ -391,7 +394,8 @@ class FirestoreClassroomRepository(
         "timeDisplay" to meeting.timeDisplay,
         "courseCode" to meeting.courseCode,
         "isCompleted" to meeting.isCompleted,
-        "createdByRole" to meeting.createdByRole.name
+        "createdByRole" to meeting.createdByRole.name,
+        "requireHostApproval" to meeting.requireHostApproval
     )
 
     fun meetingFromMap(id: String, data: Map<String, Any?>): ClassMeeting {
@@ -412,9 +416,83 @@ class FirestoreClassroomRepository(
             timeDisplay = data["timeDisplay"] as? String ?: "17:00",
             courseCode = data["courseCode"] as? String,
             isCompleted = data["isCompleted"] as? Boolean ?: false,
-            createdByRole = role
+            createdByRole = role,
+            requireHostApproval = data["requireHostApproval"] as? Boolean ?: false
         )
     }
+
+    fun participantToMap(participant: MeetingParticipant): Map<String, Any?> = mapOf(
+        "id" to participant.id,
+        "meetingId" to participant.meetingId,
+        "userId" to participant.userId,
+        "name" to participant.name,
+        "role" to participant.role.name,
+        "status" to participant.status.name.lowercase(),
+        "isMicOn" to participant.isMicOn,
+        "isCameraOn" to participant.isCameraOn,
+        "isMicAllowed" to participant.isMicAllowed,
+        "isCameraAllowed" to participant.isCameraAllowed,
+        "isHandRaised" to participant.isHandRaised,
+        "isSpeaking" to participant.isSpeaking,
+        "liveCaption" to participant.liveCaption,
+        "joinedAtEpochMs" to participant.joinedAtEpochMs,
+        "lastActiveEpochMs" to participant.lastActiveEpochMs
+    )
+
+    fun participantFromMap(id: String, data: Map<String, Any?>): MeetingParticipant {
+        val roleStr = data["role"] as? String ?: UserRole.STUDENT.name
+        val role = runCatching { UserRole.valueOf(roleStr) }.getOrDefault(UserRole.STUDENT)
+        val statusStr = (data["status"] as? String ?: "admitted").trim().lowercase()
+        val status = when (statusStr) {
+            "waiting" -> MeetingParticipantStatus.WAITING
+            "denied" -> MeetingParticipantStatus.DENIED
+            else -> MeetingParticipantStatus.ADMITTED
+        }
+        return MeetingParticipant(
+            id = id,
+            meetingId = data["meetingId"] as? String ?: "",
+            userId = data["userId"] as? String ?: id,
+            name = data["name"] as? String ?: "Mshiriki",
+            role = role,
+            status = status,
+            isMicOn = data["isMicOn"] as? Boolean ?: false,
+            isCameraOn = data["isCameraOn"] as? Boolean ?: false,
+            isMicAllowed = data["isMicAllowed"] as? Boolean ?: true,
+            isCameraAllowed = data["isCameraAllowed"] as? Boolean ?: true,
+            isHandRaised = data["isHandRaised"] as? Boolean ?: false,
+            isSpeaking = data["isSpeaking"] as? Boolean ?: false,
+            liveCaption = data["liveCaption"] as? String ?: "",
+            joinedAtEpochMs = (data["joinedAtEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis(),
+            lastActiveEpochMs = (data["lastActiveEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+        )
+    }
+
+    fun audioChunkFromMap(id: String, data: Map<String, Any?>): MeetingAudioChunk = MeetingAudioChunk(
+        id = id,
+        meetingId = data["meetingId"] as? String ?: "",
+        senderId = data["senderId"] as? String ?: "",
+        senderName = data["senderName"] as? String ?: "Mshiriki",
+        seq = (data["seq"] as? Number)?.toLong() ?: 0L,
+        sampleRate = (data["sampleRate"] as? Number)?.toInt() ?: 8000,
+        encoding = data["encoding"] as? String ?: "ulaw8",
+        audioBase64 = data["audioBase64"] as? String ?: "",
+        rmsLevel = (data["rmsLevel"] as? Number)?.toFloat() ?: 0f,
+        captionText = data["captionText"] as? String ?: "",
+        timestampEpochMs = (data["timestampEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+    )
+
+    fun videoFrameFromMap(id: String, data: Map<String, Any?>): MeetingVideoFrame = MeetingVideoFrame(
+        id = id,
+        meetingId = data["meetingId"] as? String ?: "",
+        senderId = data["senderId"] as? String ?: id,
+        senderName = data["senderName"] as? String ?: "Mshiriki",
+        frameBase64 = data["frameBase64"] as? String ?: "",
+        isCameraOn = data["isCameraOn"] as? Boolean ?: false,
+        width = (data["width"] as? Number)?.toInt() ?: 240,
+        height = (data["height"] as? Number)?.toInt() ?: 180,
+        seq = (data["seq"] as? Number)?.toLong() ?: 0L,
+        timestampEpochMs = (data["timestampEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+    )
 
     fun getMeetingsFlow(): Flow<List<ClassMeeting>> = callbackFlow {
         val listener = db.collection(COLLECTION_MEETINGS)

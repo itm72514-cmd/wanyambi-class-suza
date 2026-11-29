@@ -48,6 +48,10 @@ class ClassroomViewModel(
     val chatMessages = repository.chatMessages
     val meetings = repository.meetings
     val transcripts = repository.transcripts
+    val meetingParticipants = repository.meetingParticipants
+    val meetingAudioChunks = repository.meetingAudioChunks
+    val meetingVideoFrames = repository.meetingVideoFrames
+    val currentMeetingParticipant = repository.currentMeetingParticipant
     val students = repository.students
     val announcements = repository.announcements
     val timetable = repository.timetable
@@ -553,7 +557,8 @@ class ClassroomViewModel(
         link: String,
         courseCode: String? = null,
         scheduledDateEpochMs: Long = 0L,
-        context: Context? = null
+        context: Context? = null,
+        requireHostApproval: Boolean = false
     ) {
         repository.scheduleMeeting(
             title = title,
@@ -566,7 +571,8 @@ class ClassroomViewModel(
             courseCode = courseCode,
             scheduledDateEpochMs = scheduledDateEpochMs,
             context = context,
-            scope = viewModelScope
+            scope = viewModelScope,
+            requireHostApproval = requireHostApproval
         )
         showNotification("Mkutano '$title' umeratibiwa na arifa ya FCM imetumwa!", false)
     }
@@ -633,6 +639,101 @@ class ClassroomViewModel(
     fun toggleMeetingCompleted(meetingId: String, isCompleted: Boolean) {
         repository.toggleMeetingCompleted(meetingId, isCompleted, viewModelScope)
         showNotification(if (isCompleted) "Mkutano umetiwa alama kuwa umekamilika." else "Mkutano umerudishwa kwenye ratiba.", false)
+    }
+
+    // --- Live Meeting Room, Lobby & Media Controls ---
+
+    fun startObservingMeetingRoom(meetingId: String) {
+        repository.startObservingMeetingRoom(meetingId)
+    }
+
+    fun stopObservingMeetingRoom() {
+        repository.stopObservingMeetingRoom()
+    }
+
+    fun joinMeetingRoom(meeting: ClassMeeting) {
+        repository.joinMeetingRoom(meeting)
+    }
+
+    fun leaveMeetingRoom(meetingId: String) {
+        repository.leaveMeetingRoom(meetingId)
+    }
+
+    fun toggleMeetingAdmissionMode(meetingId: String, requireHostApproval: Boolean) {
+        repository.toggleMeetingAdmissionMode(meetingId, requireHostApproval)
+        showNotification(
+            if (requireHostApproval) "Hali ya Lobby imewashwa: Admin ataidhinisha washiriki kabla ya kuingia."
+            else "Lobby imezimwa: Wanafunzi wanaweza kuingia moja kwa moja.",
+            false
+        )
+    }
+
+    fun admitParticipant(meetingId: String, userId: String) {
+        repository.admitParticipant(meetingId, userId)
+        showNotification("Mshiriki ameruhusiwa kuingia mkutanoni.", false)
+    }
+
+    fun admitAllParticipants(meetingId: String) {
+        repository.admitAllParticipants(meetingId)
+        showNotification("Washiriki wote waliokuwa wanasubiri wameruhusiwa kuingia!", false)
+    }
+
+    fun denyParticipant(meetingId: String, userId: String) {
+        repository.denyParticipant(meetingId, userId)
+        showNotification("Mshiriki amezuiwa kuingia au ameondolewa chumbani.", false)
+    }
+
+    fun setParticipantMicAllowed(meetingId: String, userId: String, allowed: Boolean) {
+        repository.setParticipantMicAllowed(meetingId, userId, allowed)
+        showNotification(
+            if (allowed) "Ruhusa ya maikrofoni imefunguliwa." else "Maikrofoni ya mshiriki imezimwa na msimamizi.",
+            false
+        )
+    }
+
+    fun setParticipantCameraAllowed(meetingId: String, userId: String, allowed: Boolean) {
+        repository.setParticipantCameraAllowed(meetingId, userId, allowed)
+        showNotification(
+            if (allowed) "Ruhusa ya kamera imefunguliwa." else "Kamera ya mshiriki imezuiwa na msimamizi.",
+            false
+        )
+    }
+
+    fun updateSelfMediaState(
+        meetingId: String,
+        isMicOn: Boolean? = null,
+        isCameraOn: Boolean? = null,
+        isHandRaised: Boolean? = null,
+        isSpeaking: Boolean? = null,
+        liveCaption: String? = null
+    ) {
+        repository.updateSelfMediaState(
+            meetingId = meetingId,
+            isMicOn = isMicOn,
+            isCameraOn = isCameraOn,
+            isHandRaised = isHandRaised,
+            isSpeaking = isSpeaking,
+            liveCaption = liveCaption
+        )
+    }
+
+    fun publishMeetingAudioChunk(
+        meetingId: String,
+        audioBase64: String,
+        rmsLevel: Float,
+        seq: Long,
+        captionText: String = ""
+    ) {
+        repository.publishMeetingAudioChunk(meetingId, audioBase64, rmsLevel, seq, captionText)
+    }
+
+    fun publishMeetingVideoFrame(
+        meetingId: String,
+        frameBase64: String,
+        isCameraOn: Boolean,
+        seq: Long
+    ) {
+        repository.publishMeetingVideoFrame(meetingId, frameBase64, isCameraOn, seq)
     }
 
     fun updateStudentStatus(studentId: String, newStatus: StudentStatus) {

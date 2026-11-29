@@ -282,7 +282,62 @@ data class ClassMeeting(
     val timeDisplay: String = "17:00",
     val courseCode: String? = null,
     val isCompleted: Boolean = false,
-    val createdByRole: UserRole = UserRole.ADMIN
+    val createdByRole: UserRole = UserRole.ADMIN,
+    val requireHostApproval: Boolean = false
+)
+
+enum class MeetingParticipantStatus {
+    WAITING,
+    ADMITTED,
+    DENIED
+}
+
+@IgnoreExtraProperties
+data class MeetingParticipant(
+    val id: String = "",
+    val meetingId: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val role: UserRole = UserRole.STUDENT,
+    val status: MeetingParticipantStatus = MeetingParticipantStatus.ADMITTED,
+    val isMicOn: Boolean = false,
+    val isCameraOn: Boolean = false,
+    val isMicAllowed: Boolean = true,
+    val isCameraAllowed: Boolean = true,
+    val isHandRaised: Boolean = false,
+    val isSpeaking: Boolean = false,
+    val liveCaption: String = "",
+    val joinedAtEpochMs: Long = System.currentTimeMillis(),
+    val lastActiveEpochMs: Long = System.currentTimeMillis()
+)
+
+@IgnoreExtraProperties
+data class MeetingAudioChunk(
+    val id: String = "",
+    val meetingId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val seq: Long = 0L,
+    val sampleRate: Int = 8000,
+    val encoding: String = "ulaw8",
+    val audioBase64: String = "",
+    val rmsLevel: Float = 0f,
+    val captionText: String = "",
+    val timestampEpochMs: Long = System.currentTimeMillis()
+)
+
+@IgnoreExtraProperties
+data class MeetingVideoFrame(
+    val id: String = "",
+    val meetingId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val frameBase64: String = "",
+    val isCameraOn: Boolean = false,
+    val width: Int = 240,
+    val height: Int = 180,
+    val seq: Long = 0L,
+    val timestampEpochMs: Long = System.currentTimeMillis()
 )
 
 data class StudentMember(

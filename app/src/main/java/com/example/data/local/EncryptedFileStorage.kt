@@ -35,8 +35,11 @@ class EncryptedFileStorage(private val context: Context) {
     private fun getOrCreateSecretKey(): SecretKey {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         if (keyStore.containsAlias(KEY_ALIAS)) {
-            val entry = keyStore.getEntry(KEY_ALIAS, null) as KeyStore.SecretKeyEntry
-            return entry.secretKey
+            val existing = runCatching {
+                (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+            }.getOrNull()
+            if (existing != null) return existing
+            runCatching { keyStore.deleteEntry(KEY_ALIAS) }
         }
 
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
@@ -87,25 +90,27 @@ class EncryptedFileStorage(private val context: Context) {
 
     /**
      * Reads and decrypts an encrypted file in-memory.
-     * Throws an exception if authentication tag fails or data is corrupted.
+     * Returns null safely if the file is missing or its authentication tag fails after key rotation.
      */
     fun readDecryptedFile(materialId: String): ByteArray? {
-        val targetFile = resolveTargetFile(materialId)
-        if (!targetFile.exists()) return null
+        return runCatching {
+            val targetFile = resolveTargetFile(materialId)
+            if (!targetFile.exists()) return null
 
-        val secretKey = getOrCreateSecretKey()
-        val fileBytes = FileInputStream(targetFile).use { it.readBytes() }
+            val secretKey = getOrCreateSecretKey()
+            val fileBytes = FileInputStream(targetFile).use { it.readBytes() }
 
-        if (fileBytes.size < GCM_IV_LENGTH) return null
+            if (fileBytes.size < GCM_IV_LENGTH) return null
 
-        val iv = fileBytes.copyOfRange(0, GCM_IV_LENGTH)
-        val ciphertext = fileBytes.copyOfRange(GCM_IV_LENGTH, fileBytes.size)
+            val iv = fileBytes.copyOfRange(0, GCM_IV_LENGTH)
+            val ciphertext = fileBytes.copyOfRange(GCM_IV_LENGTH, fileBytes.size)
 
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
-        cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            val spec = GCMParameterSpec(GCM_TAG_LENGTH, iv)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, spec)
 
-        return cipher.doFinal(ciphertext)
+            cipher.doFinal(ciphertext)
+        }.getOrNull()
     }
 
     fun isFileCached(materialId: String): Boolean {

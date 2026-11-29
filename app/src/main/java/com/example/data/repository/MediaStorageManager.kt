@@ -430,7 +430,7 @@ object MediaStorageManager {
             val downloadUri = suspendCancellableCoroutine<Uri> { cont ->
                 val uploadTask = storageRef.putFile(Uri.fromFile(tempUploadFile), metadata)
                 val hasMadeProgress = java.util.concurrent.atomic.AtomicBoolean(false)
-                val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
+                val watchdogJob = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }).launch {
                     delay(7_500L)
                     if (!hasMadeProgress.get() && cont.isActive) {
                         uploadTask.cancel()
@@ -822,7 +822,7 @@ object MediaStorageManager {
                     suspendCancellableCoroutine<Unit> { cont ->
                         val task = ref.getFile(tempFile)
                         val hasBytes = java.util.concurrent.atomic.AtomicBoolean(false)
-                        val watchdogJob = CoroutineScope(Dispatchers.IO).launch {
+                        val watchdogJob = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }).launch {
                             delay(8_000L)
                             if (!hasBytes.get() && cont.isActive) {
                                 task.cancel()

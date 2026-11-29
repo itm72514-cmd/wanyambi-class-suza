@@ -210,13 +210,7 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
-                                meeting.meetLink.startsWith("https://", ignoreCase = true)
-                            if (hasValidExternalHttps) {
-                                openMeetingUrl(context, meeting.meetLink)
-                            } else {
-                                selectedMeetingForInAppRoom = meeting
-                            }
+                            selectedMeetingForInAppRoom = meeting
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
@@ -243,13 +237,7 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
-                                meeting.meetLink.startsWith("https://", ignoreCase = true)
-                            if (hasValidExternalHttps) {
-                                openMeetingUrl(context, meeting.meetLink)
-                            } else {
-                                selectedMeetingForInAppRoom = meeting
-                            }
+                            selectedMeetingForInAppRoom = meeting
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
@@ -276,13 +264,7 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
-                                meeting.meetLink.startsWith("https://", ignoreCase = true)
-                            if (hasValidExternalHttps) {
-                                openMeetingUrl(context, meeting.meetLink)
-                            } else {
-                                selectedMeetingForInAppRoom = meeting
-                            }
+                            selectedMeetingForInAppRoom = meeting
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
@@ -309,13 +291,7 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
-                                meeting.meetLink.startsWith("https://", ignoreCase = true)
-                            if (hasValidExternalHttps) {
-                                openMeetingUrl(context, meeting.meetLink)
-                            } else {
-                                selectedMeetingForInAppRoom = meeting
-                            }
+                            selectedMeetingForInAppRoom = meeting
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
@@ -343,13 +319,7 @@ fun ChronologicalMeetingsView(
                         isAdmin = isAdminOrCr,
                         isArchived = true,
                         onJoin = {
-                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
-                                meeting.meetLink.startsWith("https://", ignoreCase = true)
-                            if (hasValidExternalHttps) {
-                                openMeetingUrl(context, meeting.meetLink)
-                            } else {
-                                selectedMeetingForInAppRoom = meeting
-                            }
+                            selectedMeetingForInAppRoom = meeting
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
                         onAddToCalendar = { addMeetingToCalendar(context, meeting) },
@@ -419,7 +389,7 @@ fun ChronologicalMeetingsView(
         AdminScheduleMeetingDialog(
             courses = courses,
             onDismiss = { showScheduleDialog = false },
-            onConfirm = { title, desc, date, time, duration, platform, link, courseCode ->
+            onConfirm = { title, desc, date, time, duration, platform, link, courseCode, requireHostApproval ->
                 viewModel.scheduleMeeting(
                     title = title,
                     description = desc,
@@ -429,7 +399,8 @@ fun ChronologicalMeetingsView(
                     platform = platform,
                     link = link,
                     courseCode = courseCode,
-                    context = context
+                    context = context,
+                    requireHostApproval = requireHostApproval
                 )
                 showScheduleDialog = false
             }
@@ -797,11 +768,7 @@ fun ChronologicalMeetingCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = when {
-                            meeting.isLive -> "Jiunge Live"
-                            hasExternalHttps -> "Fungua Mkutano"
-                            else -> "Ingia Chumbani"
-                        },
+                        text = if (meeting.isLive) "Jiunge Live" else "Ingia Chumbani",
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
@@ -912,7 +879,8 @@ fun AdminScheduleMeetingDialog(
         duration: String,
         platform: String,
         link: String,
-        courseCode: String?
+        courseCode: String?,
+        requireHostApproval: Boolean
     ) -> Unit
 ) {
     var title by remember { mutableStateOf("") }
@@ -925,6 +893,7 @@ fun AdminScheduleMeetingDialog(
     var selectedPlatform by remember { mutableStateOf("Classroom Live (Ndani ya App)") }
     var meetLink by remember { mutableStateOf("wanyambi-live-room") }
     var selectedCourseCode by remember { mutableStateOf("Masomo Yote") }
+    var requireHostApproval by remember { mutableStateOf(false) }
 
     val datePresets = listOf("Leo", "Kesho", "Siku 2 Zijazo", "Wiki Ijayo")
     val timePresets = listOf("08:30 Asubuhi", "10:00 Asubuhi", "12:00 Mchana", "14:00 Mchana", "16:30 Jioni", "19:00 Usiku")
@@ -1109,6 +1078,38 @@ fun AdminScheduleMeetingDialog(
                         )
                     }
                 }
+
+                // Host Waiting Room (Lobby) Toggle
+                Surface(
+                    color = IndigoContainer.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Idhinisha Kabla ya Kuingia (Lobby)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Admin akubali mshiriki mmoja au aruhusu wote",
+                                fontSize = 10.sp,
+                                color = TextSecondaryDark
+                            )
+                        }
+                        Switch(
+                            checked = requireHostApproval,
+                            onCheckedChange = { requireHostApproval = it },
+                            modifier = Modifier.testTag("dialog_meeting_lobby_switch")
+                        )
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1125,7 +1126,8 @@ fun AdminScheduleMeetingDialog(
                             selectedDuration,
                             selectedPlatform,
                             finalLink,
-                            selectedCourseCode
+                            selectedCourseCode,
+                            requireHostApproval
                         )
                     }
                 },

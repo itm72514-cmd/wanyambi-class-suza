@@ -15,17 +15,40 @@ import java.util.UUID
  */
 class SecureStorageManager(context: Context) {
 
-    private val masterKey: MasterKey = MasterKey.Builder(context.applicationContext)
-        .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-        .build()
+    private val sharedPreferences: SharedPreferences = createResilientPreferences(context.applicationContext)
 
-    private val sharedPreferences: SharedPreferences = EncryptedSharedPreferences.create(
-        context.applicationContext,
-        SECURE_PREFS_NAME,
-        masterKey,
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
+    private fun createResilientPreferences(appContext: Context): SharedPreferences {
+        return try {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                appContext,
+                SECURE_PREFS_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (firstErr: Exception) {
+            // Reinstall / APK replacement on Samsung Knox/One UI can invalidate Keystore entries.
+            // Wipe corrupt encrypted prefs and recreate cleanly before falling back to private prefs.
+            runCatching { appContext.deleteSharedPreferences(SECURE_PREFS_NAME) }
+            try {
+                val masterKey = MasterKey.Builder(appContext)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                EncryptedSharedPreferences.create(
+                    appContext,
+                    SECURE_PREFS_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+                )
+            } catch (_: Exception) {
+                appContext.getSharedPreferences("${SECURE_PREFS_NAME}_fallback", Context.MODE_PRIVATE)
+            }
+        }
+    }
 
     companion object {
         private const val SECURE_PREFS_NAME = "wanyambi_secure_prefs"

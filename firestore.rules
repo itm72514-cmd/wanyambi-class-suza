@@ -168,6 +168,68 @@ service cloud.firestore {
     match /class_meetings/{meetingId} {
       allow read: if isStaff() || approvedAndBound();
       allow create, update, delete: if isStaff() || (approvedAndBound() && isCrDoc());
+
+      match /participants/{userId} {
+        allow read: if isStaff() || approvedAndBound();
+        allow create: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound()
+            && request.auth.uid == userId
+            && request.resource.data.userId == request.auth.uid
+            && request.resource.data.isMicAllowed == true
+            && request.resource.data.isCameraAllowed == true
+            && (
+              request.resource.data.status == 'waiting'
+              || (
+                request.resource.data.status == 'admitted'
+                && (
+                  !exists(/databases/$(database)/documents/class_meetings/$(meetingId))
+                  || get(/databases/$(database)/documents/class_meetings/$(meetingId)).data.requireHostApproval != true
+                )
+              )
+            ));
+        allow update: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound()
+            && request.auth.uid == userId
+            && resource.data.status != 'denied'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'name', 'role', 'isMicOn', 'isCameraOn', 'isHandRaised',
+              'isSpeaking', 'liveCaption', 'lastActiveEpochMs'
+            ]));
+        allow delete: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound() && request.auth.uid == userId && resource.data.status != 'denied');
+      }
+
+      match /audio_chunks/{chunkId} {
+        allow read: if isStaff() || approvedAndBound();
+        allow create, update: if (isStaff() || (approvedAndBound() && isCrDoc()))
+          || (approvedAndBound()
+            && request.resource.data.senderId == request.auth.uid
+            && (
+              !exists(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid))
+              || get(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid)).data.status == 'admitted'
+            ));
+        allow delete: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound() && resource.data.senderId == request.auth.uid);
+      }
+
+      match /video_frames/{userId} {
+        allow read: if isStaff() || approvedAndBound();
+        allow create, update: if (isStaff() || (approvedAndBound() && isCrDoc()))
+          || (approvedAndBound()
+            && request.auth.uid == userId
+            && request.resource.data.senderId == request.auth.uid
+            && (
+              !exists(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid))
+              || get(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid)).data.status == 'admitted'
+            ));
+        allow delete: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound() && request.auth.uid == userId);
+      }
     }
 
     // --- CHAT MESSAGES COLLECTION ---

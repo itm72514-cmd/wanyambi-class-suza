@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,16 +16,18 @@ import kotlinx.coroutines.launch
 /**
  * Data synchronization service that monitors real-time network availability
  * via Android's ConnectivityManager.
- *
- * Exposes reactive [isOnline] state and coordinates with Room database repository
- * to automatically synchronize pending offline changes when moving from offline to online.
  */
 class NetworkSyncMonitor(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    private val connectivityManager =
+    private val connectivityManager = runCatching {
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    }.getOrNull()
+
+    private val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+        Log.w("NetworkSyncMonitor", "Network callback coroutine error: ${throwable.message}")
+    }
 
     private val _isOnline = MutableStateFlow(checkCurrentConnectivity())
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
@@ -40,11 +44,13 @@ class NetworkSyncMonitor(
     }
 
     private fun checkCurrentConnectivity(): Boolean {
-        val cm = connectivityManager ?: return false
-        val activeNetwork = cm.activeNetwork ?: return false
-        val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+        return runCatching {
+            val cm = connectivityManager ?: return false
+            val activeNetwork = cm.activeNetwork ?: return false
+            val capabilities = cm.getNetworkCapabilities(activeNetwork) ?: return false
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(true)
     }
 
     private fun startMonitoring() {
@@ -56,28 +62,28 @@ class NetworkSyncMonitor(
 
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                scope.launch {
+                scope.launch(exceptionHandler) {
                     val wasOffline = !_isOnline.value
                     _isOnline.value = true
                     if (wasOffline) {
-                        onNetworkRestoredListener?.invoke()
+                        runCatching { onNetworkRestoredListener?.invoke() }
                     }
                 }
             }
 
             override fun onLost(network: Network) {
-                scope.launch {
+                scope.launch(exceptionHandler) {
                     _isOnline.value = false
                 }
             }
 
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
                 val hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                scope.launch {
+                scope.launch(exceptionHandler) {
                     val wasOffline = !_isOnline.value
                     _isOnline.value = hasInternet
                     if (wasOffline && hasInternet) {
-                        onNetworkRestoredListener?.invoke()
+                        runCatching { onNetworkRestoredListener?.invoke() }
                     }
                 }
             }
@@ -87,7 +93,7 @@ class NetworkSyncMonitor(
             cm.registerNetworkCallback(request, callback)
             this.networkCallback = callback
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("NetworkSyncMonitor", "Failed to register network callback: ${e.message}")
         }
     }
 
@@ -98,7 +104,7 @@ class NetworkSyncMonitor(
             cm.unregisterNetworkCallback(cb)
             networkCallback = null
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("NetworkSyncMonitor", "Failed to unregister network callback: ${e.message}")
         }
     }
 }

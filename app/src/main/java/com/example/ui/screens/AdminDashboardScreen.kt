@@ -651,7 +651,7 @@ fun AdminDashboardScreen(
         AdminScheduleMeetingDialog(
             courses = courses,
             onDismiss = { showScheduleMeetingDialog = false },
-            onConfirm = { title, desc, date, time, duration, platform, link, courseCode ->
+            onConfirm = { title, desc, date, time, duration, platform, link, courseCode, requireHostApproval ->
                 viewModel.scheduleMeeting(
                     title = title,
                     description = desc,
@@ -661,7 +661,8 @@ fun AdminDashboardScreen(
                     platform = platform,
                     link = link,
                     courseCode = courseCode,
-                    context = context
+                    context = context,
+                    requireHostApproval = requireHostApproval
                 )
                 showScheduleMeetingDialog = false
             }
