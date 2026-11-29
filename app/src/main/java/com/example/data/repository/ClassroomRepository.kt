@@ -181,6 +181,7 @@ class ClassroomRepository(
     val currentUser: StateFlow<CurrentUser?> = _currentUser.asStateFlow()
 
     private var authenticatedBaseRole: UserRole? = null
+    private var activeSessionPassword: String? = null
 
     private val _isRealSuperAdmin = MutableStateFlow(false)
     val isRealSuperAdmin: StateFlow<Boolean> = _isRealSuperAdmin.asStateFlow()
@@ -387,7 +388,8 @@ class ClassroomRepository(
      */
     suspend fun loginWithFirebase(
         emailInput: String,
-        passwordInput: String
+        passwordInput: String,
+        rememberBiometric: Boolean = false
     ): Pair<AuthResultType, String> = withContext(Dispatchers.IO) {
         val trimmedEmail = emailInput.trim()
         val trimmedPass = passwordInput.trim()
@@ -616,6 +618,12 @@ class ClassroomRepository(
                 )
 
                 startRealtimeSync(firestore, user)
+                activeSessionPassword = trimmedPass
+
+                val existingEnrolledEmail = secureStorage?.getBiometricEnrolledEmail().orEmpty().trim().lowercase()
+                if (rememberBiometric || (secureStorage?.isBiometricEnrolled() == true && existingEnrolledEmail == canonicalEmail)) {
+                    secureStorage?.saveBiometricCredential(canonicalEmail, trimmedPass, user.name)
+                }
 
                 AppSecurityGuard.RateLimiter.reset(rateScope)
                 logAudit("USER_LOGIN", user.id, "Mtumiaji ameingia kikamilifu (${user.role.name})")
@@ -643,6 +651,56 @@ class ClassroomRepository(
             // Always return generic error to prevent account enumeration
             return@withContext Pair(AuthResultType.INVALID_CREDENTIALS, "Barua pepe au nenosiri si sahihi.")
         }
+    }
+
+    suspend fun loginWithBiometric(): Pair<AuthResultType, String> {
+        val credential = secureStorage?.getBiometricCredential()
+            ?: return Pair(
+                AuthResultType.INVALID_CREDENTIALS,
+                "Alama ya kidole bado haijaunganishwa na akaunti yako. Ingia kwa Barua Pepe na Nenosiri mara moja huku ukitiki 'Hifadhi Alama ya Kidole', au washa ndani ya Wasifu."
+            )
+
+        val result = loginWithFirebase(credential.first, credential.second, rememberBiometric = true)
+        if (result.first == AuthResultType.ACCOUNT_BLOCKED || result.first == AuthResultType.INVALID_CREDENTIALS) {
+            secureStorage?.clearBiometricEnrollment()
+        }
+        return result
+    }
+
+    suspend fun enrollBiometricFromSession(confirmPassword: String? = null): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val user = _currentUser.value
+            ?: return@withContext Pair(false, "Tafadhali ingia kwenye akaunti kwanza.")
+        val email = user.email.trim().lowercase()
+        if (email.isBlank()) {
+            return@withContext Pair(false, "Barua pepe ya akaunti haipatikani.")
+        }
+
+        val explicitPass = confirmPassword?.trim().orEmpty()
+        val candidatePass = if (explicitPass.isNotBlank()) explicitPass else activeSessionPassword.orEmpty()
+
+        if (candidatePass.isBlank()) {
+            return@withContext Pair(false, "NEEDS_PASSWORD")
+        }
+
+        if (explicitPass.isNotBlank()) {
+            val firebaseUser = auth.currentUser
+            if (firebaseUser != null) {
+                try {
+                    val cred = EmailAuthProvider.getCredential(email, explicitPass)
+                    firebaseUser.reauthenticate(cred).await()
+                } catch (_: Exception) {
+                    return@withContext Pair(false, "Nenosiri uliloingiza si sahihi. Tafadhali jaribu tena.")
+                }
+            }
+        }
+
+        activeSessionPassword = candidatePass
+        secureStorage?.saveBiometricCredential(email, candidatePass, user.name)
+        Pair(true, "Alama ya kidole imeunganishwa salama! Sasa unaweza kuingia kwa kidole moja kwa moja.")
+    }
+
+    fun disableBiometricLogin() {
+        secureStorage?.clearBiometricEnrollment()
     }
 
     /**
@@ -875,6 +933,11 @@ class ClassroomRepository(
             val credential = EmailAuthProvider.getCredential(email, oldPass)
             user.reauthenticate(credential).await()
             user.updatePassword(newPass).await()
+            activeSessionPassword = newPass
+            val enrolledEmail = secureStorage?.getBiometricEnrolledEmail().orEmpty().trim().lowercase()
+            if (secureStorage?.isBiometricEnrolled() == true && enrolledEmail == email.trim().lowercase()) {
+                secureStorage?.saveBiometricCredential(email, newPass, _currentUser.value?.name.orEmpty())
+            }
             logAudit("PASSWORD_CHANGED", user.uid, "Nenosiri limebadilishwa na mtumiaji.")
             return@withContext Pair(true, "Nenosiri lako jipya limesasishwa kikamilifu!")
         } catch (e: Exception) {
@@ -1369,6 +1432,7 @@ class ClassroomRepository(
         encryptedStorage?.wipeAllCache()
         appContext?.let { MediaStorageManager.wipeAllOpenTempFiles(it) }
         authenticatedBaseRole = null
+        activeSessionPassword = null
         _isRealSuperAdmin.value = false
         _adminPin.value = ""
         _adminPinHash.value = ""
@@ -2712,11 +2776,11 @@ class ClassroomRepository(
             ClassMeeting(
                 id = "meet_01",
                 title = "Kipindi cha Moja kwa Moja: Utambuzi wa Magonjwa ya Mifugo (Clinical Pathology)",
-                description = "Majadiliano ya vitendo kupitia video ya mtandaoni.",
+                description = "Majadiliano ya vitendo ndani ya chumba cha Wanyambi Live Room: sauti, maswali ya chat, na matini hai.",
                 scheduledTime = "Kesho saa 11:00 AM",
                 duration = "Dakika 60",
-                platform = "Google Meet",
-                meetLink = "",
+                platform = "Classroom Live (Ndani ya App)",
+                meetLink = "wanyambi-live-room",
                 hostName = "Dkt. Mwambingu",
                 dateDisplay = "Kesho",
                 timeDisplay = "11:00",

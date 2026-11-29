@@ -234,4 +234,39 @@ class SecurityAndGitHubUpdateTest {
         )
         assertEquals("https://meet.jit.si/wanyambi-ahp101", repository.meetings.value.first { it.title == "Kikao Salama" }.meetLink)
     }
+
+    @Test
+    fun testSeededMeetingUsesInteractiveClassroomLiveAndBiometricRequiresSession() {
+        val repository = ClassroomRepository()
+
+        // Default seeded meet_01 uses Classroom Live room so joining never hits an empty dead link
+        val seededMeet = repository.meetings.value.firstOrNull { it.id == "meet_01" }
+        assertNotNull(seededMeet)
+        assertTrue(seededMeet!!.platform.contains("Classroom Live", ignoreCase = true))
+        assertEquals("wanyambi-live-room", seededMeet.meetLink)
+
+        // Unauthenticated repository cannot enroll or authenticate biometric without Keystore session
+        val (enrolledOk, enrollMsg) = kotlinx.coroutines.runBlocking {
+            repository.enrollBiometricFromSession()
+        }
+        assertFalse(enrolledOk)
+        assertTrue(enrollMsg.isNotBlank())
+
+        val (bioResult, _) = kotlinx.coroutines.runBlocking {
+            repository.loginWithBiometric()
+        }
+        assertNotEquals(com.example.data.model.AuthResultType.SUCCESS, bioResult)
+
+        // DownloadReady state holds optional publicDownloadUri without requiring external re-download
+        val ready = com.example.data.service.AppUpdateState.DownloadReady(
+            fileName = "wanyambi-v1.1.apk",
+            savedLocationMessage = "Downloads/WanyambiClass/wanyambi-v1.1.apk",
+            sha256Hex = "b".repeat(64),
+            sha256Verified = true,
+            localCacheFile = tempFolder.newFile("wanyambi-v1.1.apk"),
+            releasePageUrl = "https://github.com/suza/wanyambi-class/releases/tag/v1.1",
+            publicDownloadUri = "content://media/external/downloads/42"
+        )
+        assertEquals("content://media/external/downloads/42", ready.publicDownloadUri)
+    }
 }

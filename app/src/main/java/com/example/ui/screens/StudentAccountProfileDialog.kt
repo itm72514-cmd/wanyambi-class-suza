@@ -83,6 +83,14 @@ fun StudentAccountProfileDialog(
         viewModel.refreshSecurityPosture(context)
     }
 
+    val isAdminRole = currentUser?.role?.isAdmin == true || viewModel.isRealSuperAdmin.collectAsState().value
+    val secureStorage = remember { SecureStorageManager.getInstance(context) }
+    var biometricEnabled by remember { mutableStateOf(secureStorage.isBiometricEnrolled()) }
+    var showBiometricPasswordDialog by remember { mutableStateOf(false) }
+    var showInlineGitHubEditor by remember { mutableStateOf(false) }
+    var inlineGitHubRepoInput by remember(githubUpdateRepo) { mutableStateOf(githubUpdateRepo) }
+    var selectedProfileMeeting by remember { mutableStateOf<ClassMeeting?>(null) }
+
     var showEditProfileDialog by remember { mutableStateOf(false) }
     var showChatPreviewModal by remember { mutableStateOf(false) }
     var showChangePasswordDialog by remember { mutableStateOf(false) }
@@ -758,34 +766,42 @@ fun StudentAccountProfileDialog(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
 
-                                val secureStorage = remember { SecureStorageManager.getInstance(context) }
-                                var biometricEnabled by remember { mutableStateOf(secureStorage.isBiometricEnrolled()) }
                                 val hasBiometricHardware = remember { BiometricAuthHelper.checkCapability(context).isAvailable }
 
                                 if (hasBiometricHardware) {
                                     NotificationToggleRow(
                                         title = "Kuingia kwa Alama ya Kidole (Fingerprint)",
-                                        subtitle = "Wezesha ulinzi na uingiaji wa haraka kwa alama ya kidole",
+                                        subtitle = if (biometricEnabled) {
+                                            "Imewashwa kwa ${secureStorage.getBiometricEnrolledEmail() ?: studentProfile.email}"
+                                        } else {
+                                            "Wezesha ulinzi na uingiaji wa haraka bila kuandika nenosiri tena"
+                                        },
                                         isChecked = biometricEnabled,
                                         onCheckedChange = { checked ->
                                             if (checked) {
                                                 BiometricAuthHelper.authenticate(
                                                     context = context,
                                                     title = "Thibitisha Alama ya Kidole",
-                                                    subtitle = "Wanyambi Class - Kuunganisha Wasifu",
+                                                    subtitle = "Wanyambi Class - Hifadhi uingiaji wa haraka",
                                                     onSuccess = {
-                                                        secureStorage.setBiometricEnrolledAccount(studentProfile.email, true)
-                                                        biometricEnabled = true
-                                                        viewModel.showNotification("Alama ya kidole imewezeshwa kwa mafanikio!", false)
+                                                        viewModel.enrollBiometricFromSession { ok, msg ->
+                                                            if (ok) {
+                                                                biometricEnabled = true
+                                                            } else if (msg == "NEEDS_PASSWORD") {
+                                                                showBiometricPasswordDialog = true
+                                                            } else {
+                                                                biometricEnabled = false
+                                                            }
+                                                        }
                                                     },
                                                     onError = { err ->
+                                                        biometricEnabled = false
                                                         viewModel.showNotification(err, true)
                                                     }
                                                 )
                                             } else {
-                                                secureStorage.clearBiometricEnrollment()
+                                                viewModel.disableBiometricLogin()
                                                 biometricEnabled = false
-                                                viewModel.showNotification("Alama ya kidole imezimwa.", false)
                                             }
                                         }
                                     )
@@ -927,17 +943,90 @@ fun StudentAccountProfileDialog(
 
                                 if (githubUpdateRepo.isBlank()) {
                                     Text(
-                                        text = "Chanzo cha sasisho (GitHub) bado hakijaunganishwa na Super Admin.",
+                                        text = if (isAdminRole) {
+                                            "Unganisha repository ya GitHub hapa chini ili wanafunzi wote wapate sasisho moja kwa moja ndani ya app."
+                                        } else {
+                                            "Chanzo cha sasisho (GitHub) bado hakijaunganishwa na Super Admin."
+                                        },
                                         fontSize = 12.sp,
                                         color = TextSecondaryDark
                                     )
                                 } else {
-                                    Text(
-                                        text = "Chanzo cha GitHub: $githubUpdateRepo",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = IndigoPrimary
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Chanzo cha GitHub: $githubUpdateRepo",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = IndigoPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (isAdminRole) {
+                                            TextButton(
+                                                onClick = { showInlineGitHubEditor = !showInlineGitHubEditor },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (showInlineGitHubEditor) "Funga" else "Badili",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (isAdminRole && (githubUpdateRepo.isBlank() || showInlineGitHubEditor)) {
+                                    Surface(
+                                        color = IndigoContainer.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = "Weka Repository ya GitHub (Super Admin)",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = IndigoPrimary
+                                            )
+                                            OutlinedTextField(
+                                                value = inlineGitHubRepoInput,
+                                                onValueChange = { inlineGitHubRepoInput = it },
+                                                placeholder = { Text("k.m. jina-lako/wanyambi-class", fontSize = 12.sp) },
+                                                singleLine = true,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("profile_github_repo_input")
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    viewModel.updateGitHubRepo(inlineGitHubRepoInput) { ok, _ ->
+                                                        if (ok) {
+                                                            showInlineGitHubEditor = false
+                                                            viewModel.checkForAppUpdate(silentIfConfigured = false)
+                                                        }
+                                                    }
+                                                },
+                                                enabled = inlineGitHubRepoInput.isNotBlank(),
+                                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("profile_save_github_repo_btn")
+                                            ) {
+                                                Icon(Icons.Default.CloudDone, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("Hifadhi & Kagua Sasisho", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
                                 }
 
                                 when (val st = updateState) {
@@ -1319,24 +1408,44 @@ fun StudentAccountProfileDialog(
                                     )
                                 } else {
                                     upcomingMeetings.take(3).forEach { mt ->
+                                        val isExternalMeeting = !mt.platform.contains("Classroom Live", ignoreCase = true) &&
+                                            mt.meetLink.startsWith("https://", ignoreCase = true)
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable(enabled = mt.meetLink.isNotBlank()) {
-                                                    MediaStorageManager.openUrlInBrowser(context, mt.meetLink)
+                                                .clickable {
+                                                    if (isExternalMeeting) {
+                                                        MediaStorageManager.openUrlInBrowser(context, mt.meetLink)
+                                                    } else {
+                                                        selectedProfileMeeting = mt
+                                                    }
                                                 }
-                                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                                                .padding(vertical = 8.dp, horizontal = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(Icons.Default.VideoCall, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
+                                            Icon(
+                                                imageVector = if (mt.isLive) Icons.Default.Sensors else Icons.Default.VideoCall,
+                                                contentDescription = null,
+                                                tint = if (mt.isLive) RoseAccent else IndigoPrimary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(text = mt.title, fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                                                 Text(text = "${mt.dateDisplay} saa ${mt.timeDisplay} • ${mt.platform}", fontSize = 10.sp, color = TextMutedDark)
                                             }
-                                            if (mt.meetLink.isNotBlank()) {
-                                                Icon(Icons.Default.OpenInNew, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(16.dp))
+                                            Surface(
+                                                color = if (mt.isLive) RoseContainer else IndigoContainer,
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isExternalMeeting) "Fungua" else "Ingia",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (mt.isLive) RoseAccent else IndigoPrimary,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
                                             }
                                         }
                                     }
@@ -1696,6 +1805,89 @@ fun StudentAccountProfileDialog(
                     }
                 }
             }
+        )
+    }
+
+    if (showBiometricPasswordDialog) {
+        var passwordConfirm by remember { mutableStateOf("") }
+        var showChars by remember { mutableStateOf(false) }
+        var isVerifying by remember { mutableStateOf(false) }
+        var errorText by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isVerifying) showBiometricPasswordDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null, tint = IndigoPrimary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Thibitisha Nenosiri la Akaunti", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Ingiza nenosiri lako la kuingia mara moja ili lihifadhiwe kwa usalama (AES-256 Keystore) kwa ajili ya alama ya kidole.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
+                    )
+                    OutlinedTextField(
+                        value = passwordConfirm,
+                        onValueChange = { passwordConfirm = it; errorText = null },
+                        label = { Text("Nenosiri Lako") },
+                        singleLine = true,
+                        visualTransformation = if (showChars) androidx.compose.ui.text.input.VisualTransformation.None else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showChars = !showChars }) {
+                                Icon(
+                                    imageVector = if (showChars) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = "Onyesha nenosiri"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("biometric_confirm_password_input")
+                    )
+                    errorText?.let { err ->
+                        Text(text = err, color = RoseAccent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isVerifying = true
+                        viewModel.enrollBiometricFromSession(confirmPassword = passwordConfirm) { ok, msg ->
+                            isVerifying = false
+                            if (ok) {
+                                biometricEnabled = true
+                                showBiometricPasswordDialog = false
+                            } else {
+                                errorText = msg
+                            }
+                        }
+                    },
+                    enabled = passwordConfirm.isNotBlank() && !isVerifying,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                    modifier = Modifier.testTag("biometric_confirm_password_btn")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                    } else {
+                        Text("Thibitisha & Washa", fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (!isVerifying) showBiometricPasswordDialog = false }) {
+                    Text("Ghairi")
+                }
+            }
+        )
+    }
+
+    selectedProfileMeeting?.let { mt ->
+        InAppLiveMeetingRoomDialog(
+            meeting = mt,
+            viewModel = viewModel,
+            onDismiss = { selectedProfileMeeting = null }
         )
     }
 }

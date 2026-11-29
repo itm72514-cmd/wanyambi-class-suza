@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -164,12 +165,12 @@ fun ChronologicalMeetingsView(
 
                 Spacer(modifier = Modifier.height(8.dp))
 
-                // Chronological filter chips row
-                Row(
+                // Chronological filter chips row (scrollable so all 5 filters including PAST are accessible)
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    MeetingChronologicalFilter.values().take(4).forEach { filter ->
+                    items(MeetingChronologicalFilter.values()) { filter ->
                         FilterChip(
                             selected = selectedFilter == filter,
                             onClick = { selectedFilter = filter },
@@ -209,10 +210,12 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
-                                selectedMeetingForInAppRoom = meeting
-                            } else {
+                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                                meeting.meetLink.startsWith("https://", ignoreCase = true)
+                            if (hasValidExternalHttps) {
                                 openMeetingUrl(context, meeting.meetLink)
+                            } else {
+                                selectedMeetingForInAppRoom = meeting
                             }
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
@@ -240,10 +243,12 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
-                                selectedMeetingForInAppRoom = meeting
-                            } else {
+                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                                meeting.meetLink.startsWith("https://", ignoreCase = true)
+                            if (hasValidExternalHttps) {
                                 openMeetingUrl(context, meeting.meetLink)
+                            } else {
+                                selectedMeetingForInAppRoom = meeting
                             }
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
@@ -271,10 +276,12 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
-                                selectedMeetingForInAppRoom = meeting
-                            } else {
+                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                                meeting.meetLink.startsWith("https://", ignoreCase = true)
+                            if (hasValidExternalHttps) {
                                 openMeetingUrl(context, meeting.meetLink)
+                            } else {
+                                selectedMeetingForInAppRoom = meeting
                             }
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
@@ -302,10 +309,12 @@ fun ChronologicalMeetingsView(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
                         onJoin = {
-                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
-                                selectedMeetingForInAppRoom = meeting
-                            } else {
+                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                                meeting.meetLink.startsWith("https://", ignoreCase = true)
+                            if (hasValidExternalHttps) {
                                 openMeetingUrl(context, meeting.meetLink)
+                            } else {
+                                selectedMeetingForInAppRoom = meeting
                             }
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
@@ -334,10 +343,12 @@ fun ChronologicalMeetingsView(
                         isAdmin = isAdminOrCr,
                         isArchived = true,
                         onJoin = {
-                            if (meeting.platform.contains("Classroom Live", ignoreCase = true) || meeting.meetLink.isBlank()) {
-                                selectedMeetingForInAppRoom = meeting
-                            } else {
+                            val hasValidExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                                meeting.meetLink.startsWith("https://", ignoreCase = true)
+                            if (hasValidExternalHttps) {
                                 openMeetingUrl(context, meeting.meetLink)
+                            } else {
+                                selectedMeetingForInAppRoom = meeting
                             }
                         },
                         onCopyLink = { copyToClipboard(context, meeting.meetLink) },
@@ -765,6 +776,8 @@ fun ChronologicalMeetingCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                val hasExternalHttps = !meeting.platform.contains("Classroom Live", ignoreCase = true) &&
+                    meeting.meetLink.startsWith("https://", ignoreCase = true)
                 // Primary Action: Join Meeting
                 Button(
                     onClick = onJoin,
@@ -774,6 +787,7 @@ fun ChronologicalMeetingCard(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("meeting_join_button_${meeting.id}")
                 ) {
                     Icon(
@@ -783,7 +797,11 @@ fun ChronologicalMeetingCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = if (meeting.isLive) "Jiunge Live" else "Fungua Kiungo",
+                        text = when {
+                            meeting.isLive -> "Jiunge Live"
+                            hasExternalHttps -> "Fungua Mkutano"
+                            else -> "Ingia Chumbani"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     )
@@ -1025,7 +1043,13 @@ fun AdminScheduleMeetingDialog(
                             selected = selectedPlatform == p,
                             onClick = {
                                 selectedPlatform = p
-                                meetLink = if (p.contains("Classroom Live")) "wanyambi-live-room" else "https://meet.google.com/study-hub"
+                                meetLink = if (p.contains("Classroom Live")) {
+                                    "wanyambi-live-room"
+                                } else if (meetLink == "wanyambi-live-room") {
+                                    ""
+                                } else {
+                                    meetLink
+                                }
                             },
                             label = { Text(p, fontSize = 10.sp) },
                             modifier = Modifier.weight(1f)
@@ -1041,7 +1065,7 @@ fun AdminScheduleMeetingDialog(
                             selected = selectedPlatform == p,
                             onClick = {
                                 selectedPlatform = p
-                                meetLink = if (p.contains("Zoom")) "https://zoom.us/j/123456789" else "https://teams.microsoft.com/l/meetup"
+                                if (meetLink == "wanyambi-live-room") meetLink = ""
                             },
                             label = { Text(p, fontSize = 10.sp) },
                             modifier = Modifier.weight(1f)
@@ -1054,7 +1078,14 @@ fun AdminScheduleMeetingDialog(
                     OutlinedTextField(
                         value = meetLink,
                         onValueChange = { meetLink = it },
-                        label = { Text("Kiungo cha Kujiunga *") },
+                        label = { Text("Kiungo cha Kujiunga (HTTPS)") },
+                        placeholder = { Text("Bandika kiungo halisi cha https://...") },
+                        supportingText = {
+                            Text(
+                                "Ukiacha wazi, mkutano utafunguka moja kwa moja kwenye Chumba cha App.",
+                                fontSize = 10.sp
+                            )
+                        },
                         leadingIcon = { Icon(Icons.Default.Link, contentDescription = null, tint = IndigoPrimary) },
                         singleLine = true,
                         modifier = Modifier

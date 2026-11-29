@@ -5,6 +5,8 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,99 +68,160 @@ fun SemesterExplorerScreen(
     var isDirectoryView by remember { mutableStateOf(false) }
     var showPinLockForRestrictedItem by remember { mutableStateOf<MaterialItem?>(null) }
 
+    val sortedYears = remember(years) { years.sortedBy { it.yearNumber } }
+    val sortedSemesters = remember(semesters) {
+        semesters.sortedWith(compareBy({ it.yearNumber }, { it.semesterNumber }))
+    }
+    val sortedCourses = remember(courses) { courses.sortedBy { it.code } }
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(BackgroundLight)
     ) {
-        // Hierarchical Breadcrumb Navigation Bar + Grid View Mode Toggle
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(SurfaceVariantLight),
-            verticalAlignment = Alignment.CenterVertically
+        // Clean 2-Row Academic Explorer Header: Mode Switcher + Full-Width Breadcrumb
+        Surface(
+            color = SurfaceLight,
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                AcademicBreadcrumbBar(
-                    currentDestination = navigationDestination,
-                    semesters = semesters,
-                    courses = courses,
-                    onNavigateToYears = {
-                        isGridView = false
-                        navigationDestination = AcademicDestination.YearsOverview
-                    },
-                    onNavigateToYear = { year ->
-                        isGridView = false
-                        navigationDestination = AcademicDestination.YearSemesters(year)
-                    },
-                    onNavigateToSemester = { year, semId ->
-                        isGridView = false
-                        navigationDestination = AcademicDestination.SemesterCourses(year, semId)
-                    }
-                )
-            }
-
-            // Material Directory View Button
-            Surface(
-                color = if (isDirectoryView) EmeraldAccent else Color.White,
-                shape = RoundedCornerShape(10.dp),
+            Column(
                 modifier = Modifier
-                    .padding(end = 6.dp)
-                    .clickable {
-                        isDirectoryView = !isDirectoryView
-                        if (isDirectoryView) isGridView = false
-                    }
-                    .testTag("toggle_directory_view_button")
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                // Row 1: Segmented View Switcher (Ngazi | Gridi 6 | Maktaba)
                 Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SurfaceVariantLight)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.FolderSpecial,
-                        contentDescription = "Maktaba ya Folda",
-                        tint = if (isDirectoryView) Color.White else EmeraldAccent,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "Maktaba",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDirectoryView) Color.White else TextPrimaryDark
-                        )
-                    )
+                    val isHierarchyActive = !isGridView && !isDirectoryView
+                    Surface(
+                        color = if (isHierarchyActive) IndigoPrimary else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clickable {
+                                isGridView = false
+                                isDirectoryView = false
+                            }
+                            .testTag("toggle_hierarchy_view_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AccountTree,
+                                contentDescription = null,
+                                tint = if (isHierarchyActive) Color.White else IndigoPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Ngazi",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isHierarchyActive) Color.White else TextPrimaryDark
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (isGridView) IndigoPrimary else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clickable {
+                                isGridView = true
+                                isDirectoryView = false
+                            }
+                            .testTag("toggle_grid_view_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.GridView,
+                                contentDescription = null,
+                                tint = if (isGridView) Color.White else IndigoPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Gridi 6",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isGridView) Color.White else TextPrimaryDark
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    Surface(
+                        color = if (isDirectoryView) EmeraldAccent else Color.Transparent,
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
+                            .clickable {
+                                isDirectoryView = true
+                                isGridView = false
+                            }
+                            .testTag("toggle_directory_view_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderSpecial,
+                                contentDescription = null,
+                                tint = if (isDirectoryView) Color.White else EmeraldAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = "Maktaba",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDirectoryView) Color.White else TextPrimaryDark
+                                ),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
-            }
 
-            Surface(
-                color = if (isGridView) IndigoPrimary else Color.White,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .padding(end = 8.dp)
-                    .clickable {
-                        isGridView = !isGridView
-                        if (isGridView) isDirectoryView = false
-                    }
-                    .testTag("toggle_grid_view_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (isGridView) Icons.Default.AccountTree else Icons.Default.GridView,
-                        contentDescription = "Badili Mwonekano wa Gridi",
-                        tint = if (isGridView) Color.White else IndigoPrimary,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = if (isGridView) "Ngazi" else "Gridi",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (isGridView) Color.White else TextPrimaryDark
-                        )
+                // Row 2: Uncrushed Full-Width Breadcrumb Bar in Ngazi mode
+                if (!isGridView && !isDirectoryView) {
+                    AcademicBreadcrumbBar(
+                        currentDestination = navigationDestination,
+                        semesters = sortedSemesters,
+                        courses = sortedCourses,
+                        onNavigateToYears = {
+                            navigationDestination = AcademicDestination.YearsOverview
+                        },
+                        onNavigateToYear = { year ->
+                            navigationDestination = AcademicDestination.YearSemesters(year)
+                        },
+                        onNavigateToSemester = { year, semId ->
+                            navigationDestination = AcademicDestination.SemesterCourses(year, semId)
+                        }
                     )
                 }
             }
@@ -192,9 +255,9 @@ fun SemesterExplorerScreen(
                     // LEVEL 1: 3-Year Academic Hierarchy Root
                     is AcademicDestination.YearsOverview -> {
                     YearsOverviewView(
-                        years = years,
-                        semesters = semesters,
-                        courses = courses,
+                        years = sortedYears,
+                        semesters = sortedSemesters,
+                        courses = sortedCourses,
                         materials = materials,
                         onSelectYear = { year ->
                             viewModel.selectYear(year)
@@ -210,12 +273,12 @@ fun SemesterExplorerScreen(
                     }
                     YearSemestersView(
                         yearNumber = dest.yearNumber,
-                        semesters = semesters.filter { it.yearNumber == dest.yearNumber },
-                        courses = courses,
+                        semesters = sortedSemesters.filter { it.yearNumber == dest.yearNumber },
+                        courses = sortedCourses,
                         materials = materials,
                         onBack = { navigationDestination = AcademicDestination.YearsOverview },
                         onSelectSemester = { semId ->
-                            val sem = semesters.find { it.id == semId }
+                            val sem = sortedSemesters.find { it.id == semId }
                             if (sem != null) {
                                 if (viewModel.isSemesterUnlocked(semId)) {
                                     viewModel.selectSemester(semId)
@@ -236,8 +299,8 @@ fun SemesterExplorerScreen(
                     SemesterCoursesView(
                         yearNumber = dest.yearNumber,
                         semesterId = dest.semesterId,
-                        semesterInfo = semesters.find { it.id == dest.semesterId },
-                        courses = courses.filter { it.semesterId == dest.semesterId },
+                        semesterInfo = sortedSemesters.find { it.id == dest.semesterId },
+                        courses = sortedCourses.filter { it.semesterId == dest.semesterId },
                         materials = materials.filter { it.semesterId == dest.semesterId },
                         currentUser = currentUser,
                         onBack = { navigationDestination = AcademicDestination.YearSemesters(dest.yearNumber) },
@@ -604,12 +667,17 @@ fun AcademicYearCard(
             HorizontalDivider(color = SurfaceVariantLight)
             Spacer(modifier = Modifier.height(8.dp))
 
+            @OptIn(ExperimentalLayoutApi::class)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FlowRow(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ResourceStatBadge(Icons.Default.DateRange, "$semestersCount Semesters", IndigoPrimary)
                     ResourceStatBadge(Icons.Default.MenuBook, "$coursesCount Masomo", EmeraldAccent)
                     ResourceStatBadge(Icons.Default.Folder, "$materialsCount Nyenzo", AmberGold)
@@ -735,12 +803,17 @@ fun YearSemestersView(
                     HorizontalDivider(color = SurfaceVariantLight)
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    @OptIn(ExperimentalLayoutApi::class)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             ResourceStatBadge(Icons.Default.PlayCircle, "$videoCount Video", RoseAccent)
                             ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", IndigoAccent)
                             ResourceStatBadge(Icons.Default.Description, "$docCount Nothi", EmeraldAccent)
@@ -931,12 +1004,17 @@ fun SemesterCoursesView(
                             HorizontalDivider(color = SurfaceVariantLight)
                             Spacer(modifier = Modifier.height(10.dp))
 
+                            @OptIn(ExperimentalLayoutApi::class)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     ResourceStatBadge(Icons.Default.PlayCircle, "$videoCount Video", RoseAccent)
                                     ResourceStatBadge(Icons.Default.Image, "$photoCount Picha", IndigoAccent)
                                     ResourceStatBadge(Icons.Default.Description, "$docCount Nothi", EmeraldAccent)

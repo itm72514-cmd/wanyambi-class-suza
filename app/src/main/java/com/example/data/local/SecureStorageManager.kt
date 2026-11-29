@@ -201,26 +201,57 @@ class SecureStorageManager(context: Context) {
         return sharedPreferences.getString(KEY_GITHUB_UPDATE_REPO, "").orEmpty()
     }
 
-    fun setBiometricEnrolledAccount(email: String, isEnabled: Boolean) {
+    fun saveBiometricCredential(email: String, password: String, displayName: String = "") {
+        val cleanEmail = email.trim().lowercase()
+        val cleanPass = password.trim()
+        if (cleanEmail.isBlank() || cleanPass.isBlank()) return
         sharedPreferences.edit()
-            .putBoolean("biometric_enabled", isEnabled)
-            .putString("biometric_email", email.trim())
+            .putBoolean("biometric_enabled", true)
+            .putString("biometric_email", cleanEmail)
+            .putString("biometric_secret", cleanPass)
+            .putString("biometric_name", displayName.trim())
+            .apply()
+    }
+
+    fun setBiometricEnrolledAccount(email: String, isEnabled: Boolean) {
+        if (!isEnabled) {
+            clearBiometricEnrollment()
+            return
+        }
+        sharedPreferences.edit()
+            .putBoolean("biometric_enabled", true)
+            .putString("biometric_email", email.trim().lowercase())
             .apply()
     }
 
     fun isBiometricEnrolled(): Boolean {
         return sharedPreferences.getBoolean("biometric_enabled", false) &&
-                !sharedPreferences.getString("biometric_email", "").isNullOrBlank()
+            !sharedPreferences.getString("biometric_email", "").isNullOrBlank() &&
+            !sharedPreferences.getString("biometric_secret", "").isNullOrBlank()
     }
 
     fun getBiometricEnrolledEmail(): String {
         return sharedPreferences.getString("biometric_email", "").orEmpty()
     }
 
+    fun getBiometricDisplayName(): String {
+        return sharedPreferences.getString("biometric_name", "").orEmpty()
+    }
+
+    fun getBiometricCredential(): Pair<String, String>? {
+        if (!sharedPreferences.getBoolean("biometric_enabled", false)) return null
+        val email = sharedPreferences.getString("biometric_email", "").orEmpty().trim()
+        val secret = sharedPreferences.getString("biometric_secret", "").orEmpty().trim()
+        if (email.isBlank() || secret.isBlank()) return null
+        return email to secret
+    }
+
     fun clearBiometricEnrollment() {
         sharedPreferences.edit()
             .remove("biometric_enabled")
             .remove("biometric_email")
+            .remove("biometric_secret")
+            .remove("biometric_name")
             .apply()
     }
 

@@ -48,7 +48,8 @@ sealed class AppUpdateState {
         val sha256Hex: String,
         val sha256Verified: Boolean?,
         val localCacheFile: File?,
-        val releasePageUrl: String
+        val releasePageUrl: String,
+        val publicDownloadUri: String? = null
     ) : AppUpdateState()
     data class Error(val message: String) : AppUpdateState()
 }
@@ -326,9 +327,36 @@ object GitHubAppUpdateManager {
                             ?: throw IllegalStateException("Majibu ya GitHub hayana data.")
                         parseReleaseJson(body, currentVersion).getOrThrow()
                     }
-                    404 -> throw IllegalStateException(
-                        "Repository '$repo' haikupatikana au bado haina Release iliyochapishwa kwenye GitHub."
-                    )
+                    404 -> {
+                        // Fallback: check releases list in case pre-release or tag-based build exists
+                        val listUrl = "https://api.github.com/repos/$repo/releases?per_page=1"
+                        val listReq = Request.Builder()
+                            .url(listUrl)
+                            .header("Accept", "application/vnd.github+json")
+                            .header("X-GitHub-Api-Version", "2022-11-28")
+                            .header("User-Agent", "WanyambiClass-Android/${currentVersion}")
+                            .build()
+                        val fallbackRelease = executeValidatedGitHubRequest(listReq).use { listRes ->
+                            if (listRes.code == 200) {
+                                val arrText = listRes.body?.string().orEmpty()
+                                @Suppress("UNCHECKED_CAST")
+                                val arr = SimpleJsonParser(arrText).parseValue() as? List<*>
+                                val firstObj = arr?.firstOrNull() as? Map<String, Any?>
+                                val firstTag = (firstObj?.get("tag_name") as? String).orEmpty()
+                                if (firstTag.isNotBlank()) {
+                                    // Re-wrap single object slice
+                                    val objStart = arrText.indexOf('{')
+                                    val objEnd = arrText.lastIndexOf('}')
+                                    if (objStart >= 0 && objEnd > objStart) {
+                                        parseReleaseJson(arrText.substring(objStart, objEnd + 1), currentVersion).getOrNull()
+                                    } else null
+                                } else null
+                            } else null
+                        }
+                        fallbackRelease ?: throw IllegalStateException(
+                            "Repository '$repo' bado haina Release iliyochapishwa. Push tag (k.m. v1.1) au bump versionName kwenye main ili GitHub Actions itengeneze Release."
+                        )
+                    }
                     403 -> throw IllegalStateException(
                         "Kikomo cha maombi cha GitHub API kimefikiwa kwa muda. Jaribu tena baada ya dakika chache."
                     )
@@ -404,7 +432,7 @@ object GitHubAppUpdateManager {
                 null
             }
 
-            val savedMessage = exportApkToPublicDownloads(context, localTempApk, localTempApk.name)
+            val (savedMessage, publicUri) = exportApkToPublicDownloads(context, localTempApk, localTempApk.name)
             onProgress(1f)
 
             AppUpdateState.DownloadReady(
@@ -413,27 +441,50 @@ object GitHubAppUpdateManager {
                 sha256Hex = actualSha256,
                 sha256Verified = shaVerified,
                 localCacheFile = localTempApk,
-                releasePageUrl = release.releasePageUrl
+                releasePageUrl = release.releasePageUrl,
+                publicDownloadUri = publicUri
             )
         }
     }
 
-    fun openDownloadedApkForUserReview(context: Context, apkFile: File): Boolean {
-        return try {
-            val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR)
-            if (!AppSecurityGuard.isFileConfinedToAny(apkFile, listOf(updatesDir)) || !apkFile.exists()) {
-                return false
-            }
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            false
+    fun openDownloadedApkForUserReview(
+        context: Context,
+        apkFile: File?,
+        publicDownloadUri: String? = null
+    ): Boolean {
+        val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR)
+        if (apkFile != null && AppSecurityGuard.isFileConfinedToAny(apkFile, listOf(updatesDir)) && apkFile.exists()) {
+            val fileProviderLaunched = runCatching {
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (fileProviderLaunched) return true
         }
+
+        if (!publicDownloadUri.isNullOrBlank()) {
+            val mediaUriLaunched = runCatching {
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(Uri.parse(publicDownloadUri), "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (mediaUriLaunched) return true
+        }
+
+        return runCatching {
+            val downloadsIntent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(downloadsIntent)
+            true
+        }.getOrDefault(false)
     }
 
     fun openGitHubReleaseInBrowser(context: Context, url: String): Boolean {
@@ -493,7 +544,7 @@ object GitHubAppUpdateManager {
         }.getOrNull()
     }
 
-    private fun exportApkToPublicDownloads(context: Context, sourceApk: File, fileName: String): String {
+    private fun exportApkToPublicDownloads(context: Context, sourceApk: File, fileName: String): Pair<String, String?> {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
             val values = ContentValues().apply {
@@ -503,7 +554,7 @@ object GitHubAppUpdateManager {
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: return "Faili limepakuliwa kwenye kumbukumbu ya app."
+                ?: return Pair("Faili limepakuliwa kwenye kumbukumbu ya app.", null)
 
             return try {
                 resolver.openOutputStream(itemUri)?.use { output ->
@@ -514,12 +565,12 @@ object GitHubAppUpdateManager {
                 values.clear()
                 values.put(MediaStore.Downloads.IS_PENDING, 0)
                 resolver.update(itemUri, values, null, null)
-                "Imehifadhiwa kwenye: Downloads/WanyambiClass/$fileName"
+                Pair("Imehifadhiwa kwenye: Downloads/WanyambiClass/$fileName", itemUri.toString())
             } catch (_: Exception) {
                 runCatching { resolver.delete(itemUri, null, null) }
-                "Faili limepakuliwa kwenye kumbukumbu ya app."
+                Pair("Faili limepakuliwa kwenye kumbukumbu ya app.", null)
             }
         }
-        return "Faili liko tayari kwa kusakinishwa ($fileName)."
+        return Pair("Faili liko tayari kwa kusakinishwa ($fileName).", null)
     }
 }

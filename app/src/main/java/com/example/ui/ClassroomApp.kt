@@ -894,8 +894,13 @@ private fun AppUpdateDialog(
     onDismiss: () -> Unit
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val currentUser by viewModel.currentUser.collectAsState()
+    val isRealSuperAdmin by viewModel.isRealSuperAdmin.collectAsState()
     val githubUpdateRepo by viewModel.githubUpdateRepo.collectAsState()
     val updateState by viewModel.updateState.collectAsState()
+    val isAdminRole = currentUser?.role?.isAdmin == true || isRealSuperAdmin
+    var showRepoEditor by remember { mutableStateOf(false) }
+    var repoInput by remember(githubUpdateRepo) { mutableStateOf(githubUpdateRepo) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -915,10 +920,76 @@ private fun AppUpdateDialog(
                     text = "Toleo la Sasa: v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
-                Text(
-                    text = if (githubUpdateRepo.isNotBlank()) "Chanzo Rasmi: https://github.com/$githubUpdateRepo" else "Chanzo cha GitHub hakijawekwa bado na Super Admin.",
-                    style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (githubUpdateRepo.isNotBlank()) "Chanzo Rasmi: https://github.com/$githubUpdateRepo" else "Chanzo cha GitHub hakijawekwa bado.",
+                        style = MaterialTheme.typography.bodySmall.copy(color = TextSecondaryDark),
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isAdminRole && githubUpdateRepo.isNotBlank()) {
+                        TextButton(
+                            onClick = { showRepoEditor = !showRepoEditor },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (showRepoEditor) "Funga" else "Badili",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                if (isAdminRole && (githubUpdateRepo.isBlank() || showRepoEditor)) {
+                    Surface(
+                        color = IndigoContainer.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Weka GitHub Repository (owner/repo)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = IndigoPrimary
+                            )
+                            OutlinedTextField(
+                                value = repoInput,
+                                onValueChange = { repoInput = it },
+                                placeholder = { Text("k.m. jina-lako/wanyambi-class", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("dialog_github_repo_input")
+                            )
+                            Button(
+                                onClick = {
+                                    viewModel.updateGitHubRepo(repoInput) { ok, _ ->
+                                        if (ok) {
+                                            showRepoEditor = false
+                                            viewModel.checkForAppUpdate(silentIfConfigured = false)
+                                        }
+                                    }
+                                },
+                                enabled = repoInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = EmeraldAccent),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dialog_save_github_repo_btn")
+                            ) {
+                                Text("Hifadhi & Kagua Sasisho", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
 
                 HorizontalDivider(color = Color.LightGray.copy(alpha = 0.25f))
 

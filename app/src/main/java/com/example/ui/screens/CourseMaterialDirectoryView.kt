@@ -207,7 +207,7 @@ fun CourseMaterialDirectoryView(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
+                                .heightIn(min = 52.dp)
                                 .testTag("library_search_input")
                         )
 
@@ -215,8 +215,8 @@ fun CourseMaterialDirectoryView(
                             FilledTonalButton(
                                 onClick = { onOpenUpload(null, "Y1S1") },
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(46.dp).testTag("library_upload_quick_btn")
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.heightIn(min = 52.dp).testTag("library_upload_quick_btn")
                             ) {
                                 Icon(Icons.Default.CloudUpload, contentDescription = "Pakia", modifier = Modifier.size(16.dp), tint = IndigoPrimary)
                                 Spacer(modifier = Modifier.width(4.dp))
@@ -256,7 +256,8 @@ fun CourseMaterialDirectoryView(
                                 )
                             }
 
-                            items(semesters) { sem ->
+                            val sortedSemesters = semesters.sortedWith(compareBy({ it.yearNumber }, { it.semesterNumber }))
+                            items(sortedSemesters, key = { it.id }) { sem ->
                                 FilterChip(
                                     selected = selectedSemesterFilter == sem.id,
                                     onClick = { selectedSemesterFilter = sem.id },

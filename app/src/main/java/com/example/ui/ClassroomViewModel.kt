@@ -190,14 +190,44 @@ class ClassroomViewModel(
     fun loginWithFirebase(
         email: String,
         passwordInput: String,
+        rememberBiometric: Boolean = false,
         onResult: (AuthResultType, String) -> Unit
     ) {
         viewModelScope.launch {
-            val (result, message) = repository.loginWithFirebase(email, passwordInput)
+            val (result, message) = repository.loginWithFirebase(email, passwordInput, rememberBiometric)
             val isError = result != AuthResultType.SUCCESS
             showNotification(message, isError)
             onResult(result, message)
         }
+    }
+
+    fun loginWithBiometric(
+        onResult: (AuthResultType, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (result, message) = repository.loginWithBiometric()
+            val isError = result != AuthResultType.SUCCESS
+            showNotification(message, isError)
+            onResult(result, message)
+        }
+    }
+
+    fun enrollBiometricFromSession(
+        confirmPassword: String? = null,
+        onResult: (Boolean, String) -> Unit
+    ) {
+        viewModelScope.launch {
+            val (ok, msg) = repository.enrollBiometricFromSession(confirmPassword)
+            if (msg != "NEEDS_PASSWORD") {
+                showNotification(msg, !ok)
+            }
+            onResult(ok, msg)
+        }
+    }
+
+    fun disableBiometricLogin() {
+        repository.disableBiometricLogin()
+        showNotification("Alama ya kidole imezimwa.", false)
     }
 
     fun resendVerificationEmail(
@@ -1049,15 +1079,16 @@ class ClassroomViewModel(
 
     fun openDownloadedUpdate(context: Context) {
         val ready = _updateState.value as? AppUpdateState.DownloadReady ?: return
-        val file = ready.localCacheFile
-        val opened = file != null && GitHubAppUpdateManager.openDownloadedApkForUserReview(context, file)
+        val opened = GitHubAppUpdateManager.openDownloadedApkForUserReview(
+            context = context,
+            apkFile = ready.localCacheFile,
+            publicDownloadUri = ready.publicDownloadUri
+        )
         if (!opened) {
-            val browserOpened = GitHubAppUpdateManager.openGitHubReleaseInBrowser(context, ready.releasePageUrl)
-            if (browserOpened) {
-                showNotification("APK imehifadhiwa kwenye Downloads/WanyambiClass. Gusa kwenye Files au kivinjari kusakinisha.", false)
-            } else {
-                showNotification("Faili iko kwenye ${ready.savedLocationMessage}. Fungua Files ili kusakinisha.", false)
-            }
+            showNotification(
+                "APK tayari ipo kwenye ${ready.savedLocationMessage}. Fungua Files / Downloads kugusa faili ili kusakinisha.",
+                false
+            )
         }
     }
 

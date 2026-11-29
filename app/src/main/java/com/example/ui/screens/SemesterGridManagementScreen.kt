@@ -4,6 +4,8 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,13 +49,17 @@ fun SemesterGridManagementScreen(
     var editingSemester by remember { mutableStateOf<SemesterInfo?>(null) }
     var filterMode by remember { mutableIntStateOf(0) } // 0 = Zote, 1 = Zinazoonekana, 2 = Zilizofichwa
 
-    val visibleCount = semesters.count { it.isVisible }
-    val hiddenCount = semesters.count { !it.isVisible }
+    val sortedSemesters = remember(semesters) {
+        semesters.sortedWith(compareBy({ it.yearNumber }, { it.semesterNumber }))
+    }
+
+    val visibleCount = sortedSemesters.count { it.isVisible }
+    val hiddenCount = sortedSemesters.count { !it.isVisible }
 
     val filteredSemesters = when (filterMode) {
-        1 -> semesters.filter { it.isVisible }
-        2 -> semesters.filter { !it.isVisible }
-        else -> semesters
+        1 -> sortedSemesters.filter { it.isVisible }
+        2 -> sortedSemesters.filter { !it.isVisible }
+        else -> sortedSemesters
     }
 
     Scaffold(
@@ -161,7 +167,11 @@ fun SemesterGridManagementScreen(
                         Spacer(modifier = Modifier.height(8.dp))
 
                         // Filter Chips
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             FilterChip(
                                 selected = filterMode == 0,
                                 onClick = { filterMode = 0 },
@@ -346,9 +356,11 @@ fun SemesterGridItemCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Resource count badges
-            Row(
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 ResourceStatBadge(Icons.Default.MenuBook, "$coursesCount Masomo", IndigoPrimary)
                 ResourceStatBadge(Icons.Default.Folder, "$materialsCount Nyenzo", EmeraldAccent)
