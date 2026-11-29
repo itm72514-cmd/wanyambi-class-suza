@@ -865,12 +865,9 @@ class ClassroomViewModel(
     // --- Security Gate Validation Methods ---
 
     fun isSemesterUnlocked(semesterId: String): Boolean {
-        val userRole = currentUser.value?.role
-        // Super Admin, Co-Admin and Class Representatives always have full access
-        if (userRole?.isAdmin == true || userRole == UserRole.CR) return true
-        // Year 1 Semester 1 is accessible to all students by default
-        if (semesterId == "Y1S1") return true
-        return _unlockedSemesters.value.contains(semesterId)
+        // Once logged into the class, all academic years & semesters open directly without a passcode gate.
+        // Faculty-only confidential items remain separately locked via isPrivateContentUnlocked.
+        return currentUser.value != null || semesterId == "Y1S1" || _unlockedSemesters.value.contains(semesterId)
     }
 
     fun unlockSemester(semesterId: String, enteredCode: String): Boolean {

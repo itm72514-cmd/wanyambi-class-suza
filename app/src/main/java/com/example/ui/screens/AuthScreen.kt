@@ -40,6 +40,9 @@ import com.example.data.security.BiometricAuthHelper
 import com.example.data.local.SecureStorageManager
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -484,13 +487,25 @@ fun AuthScreen(
                         }
 
                         val context = androidx.compose.ui.platform.LocalContext.current
+                        val lifecycleOwner = LocalLifecycleOwner.current
                         val secureStorage = remember { SecureStorageManager.getInstance(context) }
-                        val biometricCapability = remember { BiometricAuthHelper.checkCapability(context) }
+                        var biometricCapability by remember {
+                            mutableStateOf(BiometricAuthHelper.checkCapability(context))
+                        }
+                        DisposableEffect(lifecycleOwner, context) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_RESUME) {
+                                    biometricCapability = BiometricAuthHelper.checkCapability(context)
+                                }
+                            }
+                            lifecycleOwner.lifecycle.addObserver(observer)
+                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                        }
                         val hasBiometricHardware = biometricCapability.isAvailable
-                        val isBiometricEnrolled = remember(selectedTab, errorMessage, infoMessage) {
+                        val isBiometricEnrolled = remember(selectedTab, errorMessage, infoMessage, biometricCapability) {
                             secureStorage.isBiometricEnrolled()
                         }
-                        val enrolledEmail = remember(selectedTab, errorMessage, infoMessage) {
+                        val enrolledEmail = remember(selectedTab, errorMessage, infoMessage, biometricCapability) {
                             secureStorage.getBiometricEnrolledEmail()
                         }
 
@@ -581,86 +596,107 @@ fun AuthScreen(
                             }
                         }
 
-                        if (hasBiometricHardware || biometricCapability.needsDeviceEnrollment) {
-                            Spacer(modifier = Modifier.height(2.dp))
-                            OutlinedButton(
-                                onClick = {
-                                    if (!hasBiometricHardware) {
+                        // Always show Fingerprint Login / Setup Section
+                        Spacer(modifier = Modifier.height(2.dp))
+                        OutlinedButton(
+                            onClick = {
+                                if (!hasBiometricHardware) {
+                                    if (biometricCapability.needsDeviceEnrollment) {
+                                        if (!BiometricAuthHelper.openDeviceBiometricSettings(context)) {
+                                            errorMessage = biometricCapability.statusMessage
+                                        }
+                                    } else {
                                         errorMessage = biometricCapability.statusMessage
-                                        return@OutlinedButton
                                     }
-                                    val enrolled = secureStorage.isBiometricEnrolled()
-                                    val typedEmail = loginEmail.trim()
-                                    val typedPass = loginPassword.trim()
-                                    if (!enrolled && (typedEmail.isBlank() || typedPass.isBlank())) {
-                                        errorMessage = "Ili kuwasha Fingerprint mara ya kwanza, weka Barua Pepe na Nenosiri kisha tiki kisanduku cha 'Hifadhi Alama ya Kidole'."
-                                        return@OutlinedButton
-                                    }
+                                    return@OutlinedButton
+                                }
+                                val enrolled = secureStorage.isBiometricEnrolled()
+                                val typedEmail = loginEmail.trim()
+                                val typedPass = loginPassword.trim()
+                                if (!enrolled && (typedEmail.isBlank() || typedPass.isBlank())) {
+                                    enableBiometricOnLogin = true
+                                    errorMessage = "Ili kuwasha Fingerprint mara ya kwanza, weka Barua Pepe na Nenosiri hapo juu kisha gusa 'Ingia kwa Alama ya Kidole' au 'Ingia Darasani'."
+                                    return@OutlinedButton
+                                }
 
-                                    BiometricAuthHelper.authenticate(
-                                        context = context,
-                                        title = "Kuingia kwa Alama ya Kidole",
-                                        subtitle = if (enrolled) "Wanyambi Class • $enrolledEmail" else "Wanyambi Class - Unganisha Fingerprint",
-                                        description = "Thibitisha alama ya kidole kuingia kwenye darasa",
-                                        onSuccess = {
-                                            isLoading = true
-                                            errorMessage = null
-                                            infoMessage = null
-                                            if (enrolled) {
-                                                viewModel.loginWithBiometric { res, msg ->
-                                                    isLoading = false
-                                                    when (res) {
-                                                        AuthResultType.SUCCESS -> errorMessage = null
-                                                        AuthResultType.ACCOUNT_PENDING -> infoMessage = msg
-                                                        AuthResultType.EMAIL_NOT_VERIFIED -> {
-                                                            showResendVerification = true
-                                                            errorMessage = msg
-                                                        }
-                                                        else -> errorMessage = msg
-                                                    }
-                                                }
-                                            } else {
-                                                viewModel.loginWithFirebase(
-                                                    email = typedEmail,
-                                                    passwordInput = typedPass,
-                                                    rememberBiometric = true
-                                                ) { res, msg ->
-                                                    isLoading = false
-                                                    if (res == AuthResultType.SUCCESS) {
-                                                        errorMessage = null
-                                                    } else {
+                                BiometricAuthHelper.authenticate(
+                                    context = context,
+                                    title = "Kuingia kwa Alama ya Kidole",
+                                    subtitle = if (enrolled) "Wanyambi Class • $enrolledEmail" else "Wanyambi Class - Unganisha Fingerprint",
+                                    description = "Thibitisha alama ya kidole kuingia kwenye darasa",
+                                    onSuccess = {
+                                        isLoading = true
+                                        errorMessage = null
+                                        infoMessage = null
+                                        if (enrolled) {
+                                            viewModel.loginWithBiometric { res, msg ->
+                                                isLoading = false
+                                                when (res) {
+                                                    AuthResultType.SUCCESS -> errorMessage = null
+                                                    AuthResultType.ACCOUNT_PENDING -> infoMessage = msg
+                                                    AuthResultType.EMAIL_NOT_VERIFIED -> {
+                                                        showResendVerification = true
                                                         errorMessage = msg
                                                     }
+                                                    else -> errorMessage = msg
                                                 }
                                             }
-                                        },
-                                        onError = { err ->
-                                            errorMessage = err
+                                        } else {
+                                            viewModel.loginWithFirebase(
+                                                email = typedEmail,
+                                                passwordInput = typedPass,
+                                                rememberBiometric = true
+                                            ) { res, msg ->
+                                                isLoading = false
+                                                if (res == AuthResultType.SUCCESS) {
+                                                    errorMessage = null
+                                                } else {
+                                                    errorMessage = msg
+                                                }
+                                            }
                                         }
-                                    )
-                                },
-                                enabled = !isLoading,
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoPrimary),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("biometric_login_btn")
-                            ) {
-                                Icon(Icons.Default.Fingerprint, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isBiometricEnrolled) {
-                                        "Ingia kwa Fingerprint ($enrolledEmail)"
-                                    } else {
-                                        "Ingia kwa Alama ya Kidole (Fingerprint)"
                                     },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    onError = { err ->
+                                        errorMessage = err
+                                    }
                                 )
-                            }
+                            },
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("biometric_login_btn")
+                        ) {
+                            Icon(Icons.Default.Fingerprint, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = when {
+                                    isBiometricEnrolled && hasBiometricHardware ->
+                                        "Ingia kwa Fingerprint ($enrolledEmail)"
+                                    hasBiometricHardware ->
+                                        "Ingia kwa Alama ya Kidole (Fingerprint)"
+                                    biometricCapability.needsDeviceEnrollment ->
+                                        "Weka Alama ya Kidole Kwenye Simu (Settings)"
+                                    else ->
+                                        "Alama ya Kidole (Fingerprint)"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!hasBiometricHardware) {
+                            Text(
+                                text = biometricCapability.statusMessage,
+                                fontSize = 11.sp,
+                                color = TextSecondaryDark,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
                 }

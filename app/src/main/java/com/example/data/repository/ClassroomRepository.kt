@@ -1116,7 +1116,11 @@ class ClassroomRepository(
         // 3. Semesters
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_SEMESTERS)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Semesters sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null && !snapshot.isEmpty) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.semesterFromMap(doc.id, it) }
@@ -1129,7 +1133,11 @@ class ClassroomRepository(
         // 4. Subjects / Courses
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_COURSES)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Courses sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null && !snapshot.isEmpty) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.courseFromMap(doc.id, it) }
@@ -1139,40 +1147,56 @@ class ClassroomRepository(
                 }
         )
 
-        // 5. Study Materials
-        realtimeListeners.add(
+        // 5. Study Materials (enforce visibility='public' filter for non-staff so Firestore rules permit student queries)
+        val materialsQuery: Query = if (user.role.isAdmin) {
             firestore.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
-                .addSnapshotListener { snapshot, _ ->
-                    if (snapshot != null) {
-                        val existingMap = _materials.value.associateBy { it.id }
-                        val localBookmarks = secureStorage?.getBookmarkedMaterialIds()
-                        val remoteList = snapshot.documents.mapNotNull { doc ->
-                            val data = doc.data ?: return@mapNotNull null
-                            val mapped = fRepo.materialFromMap(doc.id, data)
-                            val prev = existingMap[doc.id]
-                            val cachedOnDisk = encryptedStorage?.isFileCached(doc.id) == true ||
-                                (prev?.isDownloaded == true && prev.localCachePath != null && java.io.File(prev.localCachePath).exists())
-                            mapped.copy(
-                                isBookmarked = localBookmarks?.contains(doc.id) ?: mapped.isBookmarked,
-                                isDownloaded = cachedOnDisk || (prev?.isDownloaded == true),
-                                localCachePath = prev?.localCachePath,
-                                downloadProgress = prev?.downloadProgress
-                            )
-                        }.sortedByDescending { it.uploadedAtEpochMs }
-                        _materials.value = remoteList
-                        _lastSyncTime.value = "Sasa hivi"
-                        _syncState.value = _syncState.value.copy(
-                            lastSyncTime = "Sasa hivi",
-                            syncMessage = "Imesawazishwa na Wanyambi Cloud"
-                        )
-                    }
+        } else {
+            firestore.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                .whereEqualTo("visibility", "public")
+        }
+        realtimeListeners.add(
+            materialsQuery.addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    Log.w("ClassroomRepository", "Materials sync error: ${error.message}")
+                    _syncState.value = _syncState.value.copy(
+                        syncMessage = "Imeshindikana kupakia nyenzo kutoka Cloud: ${error.localizedMessage ?: "Jaribu tena"}"
+                    )
+                    return@addSnapshotListener
                 }
+                if (snapshot != null) {
+                    val existingMap = _materials.value.associateBy { it.id }
+                    val localBookmarks = secureStorage?.getBookmarkedMaterialIds()
+                    val remoteList = snapshot.documents.mapNotNull { doc ->
+                        val data = doc.data ?: return@mapNotNull null
+                        val mapped = fRepo.materialFromMap(doc.id, data)
+                        val prev = existingMap[doc.id]
+                        val cachedOnDisk = encryptedStorage?.isFileCached(doc.id) == true ||
+                            (prev?.isDownloaded == true && prev.localCachePath != null && java.io.File(prev.localCachePath).exists())
+                        mapped.copy(
+                            isBookmarked = localBookmarks?.contains(doc.id) ?: mapped.isBookmarked,
+                            isDownloaded = cachedOnDisk || (prev?.isDownloaded == true),
+                            localCachePath = prev?.localCachePath,
+                            downloadProgress = prev?.downloadProgress
+                        )
+                    }.sortedByDescending { it.uploadedAtEpochMs }
+                    _materials.value = remoteList
+                    _lastSyncTime.value = "Sasa hivi"
+                    _syncState.value = _syncState.value.copy(
+                        lastSyncTime = "Sasa hivi",
+                        syncMessage = "Imesawazishwa na Wanyambi Cloud"
+                    )
+                }
+            }
         )
 
         // 6. Meetings
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Meetings sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.meetingFromMap(doc.id, it) }
@@ -1185,7 +1209,11 @@ class ClassroomRepository(
         // 7. Announcements (sorted newest first)
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_ANNOUNCEMENTS)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Announcements sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.announcementFromMap(doc.id, it) }
@@ -1198,7 +1226,11 @@ class ClassroomRepository(
         // 8. Timetable
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_TIMETABLE)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Timetable sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.timetableFromMap(doc.id, it) }
@@ -1212,7 +1244,11 @@ class ClassroomRepository(
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
                 .orderBy("timestamp_epoch_ms", Query.Direction.ASCENDING)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Chat sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { fRepo.chatMessageFromMap(doc.id, it) }
@@ -1225,7 +1261,11 @@ class ClassroomRepository(
         // 10. Meeting Transcripts
         realtimeListeners.add(
             firestore.collection(FirestoreClassroomRepository.COLLECTION_TRANSCRIPTS)
-                .addSnapshotListener { snapshot, _ ->
+                .addSnapshotListener { snapshot, error ->
+                    if (error != null) {
+                        Log.w("ClassroomRepository", "Transcripts sync error: ${error.message}")
+                        return@addSnapshotListener
+                    }
                     if (snapshot != null) {
                         val list = snapshot.documents.mapNotNull { doc ->
                             doc.data?.let { MeetingTranscript.fromMap(doc.id, it) }
@@ -1319,6 +1359,29 @@ class ClassroomRepository(
                         .document(course.id)
                         .set(fRepo.courseToMap(course), SetOptions.merge())
                         .await()
+                }
+            }
+
+            // Ensure Cloud study_materials documents always have explicit 'visibility' ('public' / 'faculty')
+            // so student queries filtered by visibility == 'public' return every uploaded public note.
+            val materialsSnapshot = firestore.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS).get().await()
+            if (materialsSnapshot.isEmpty) {
+                for (mat in _materials.value.filter { !it.isFacultyOnly }) {
+                    firestore.collection(FirestoreClassroomRepository.COLLECTION_MATERIALS)
+                        .document(mat.id)
+                        .set(fRepo.materialToMap(mat.id, mat), SetOptions.merge())
+                        .await()
+                }
+            } else {
+                for (doc in materialsSnapshot.documents) {
+                    val existingVisibility = (doc.getString("visibility") ?: "").trim().lowercase()
+                    if (existingVisibility.isBlank()) {
+                        val isFaculty = doc.getBoolean("isFacultyOnly") ?: false
+                        val resolvedVisibility = if (isFaculty) "faculty" else "public"
+                        runCatching {
+                            doc.reference.update("visibility", resolvedVisibility).await()
+                        }
+                    }
                 }
             }
         } catch (e: Exception) {

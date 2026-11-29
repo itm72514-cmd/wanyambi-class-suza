@@ -47,6 +47,9 @@ import com.example.data.service.AppUpdateState
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.MaterialContentViewerDialog
 import com.example.ui.theme.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 
 /**
@@ -766,47 +769,92 @@ fun StudentAccountProfileDialog(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
 
-                                val hasBiometricHardware = remember { BiometricAuthHelper.checkCapability(context).isAvailable }
-
-                                if (hasBiometricHardware) {
-                                    NotificationToggleRow(
-                                        title = "Kuingia kwa Alama ya Kidole (Fingerprint)",
-                                        subtitle = if (biometricEnabled) {
-                                            "Imewashwa kwa ${secureStorage.getBiometricEnrolledEmail() ?: studentProfile.email}"
-                                        } else {
-                                            "Wezesha ulinzi na uingiaji wa haraka bila kuandika nenosiri tena"
-                                        },
-                                        isChecked = biometricEnabled,
-                                        onCheckedChange = { checked ->
-                                            if (checked) {
-                                                BiometricAuthHelper.authenticate(
-                                                    context = context,
-                                                    title = "Thibitisha Alama ya Kidole",
-                                                    subtitle = "Wanyambi Class - Hifadhi uingiaji wa haraka",
-                                                    onSuccess = {
-                                                        viewModel.enrollBiometricFromSession { ok, msg ->
-                                                            if (ok) {
-                                                                biometricEnabled = true
-                                                            } else if (msg == "NEEDS_PASSWORD") {
-                                                                showBiometricPasswordDialog = true
-                                                            } else {
-                                                                biometricEnabled = false
-                                                            }
-                                                        }
-                                                    },
-                                                    onError = { err ->
-                                                        biometricEnabled = false
-                                                        viewModel.showNotification(err, true)
-                                                    }
-                                                )
-                                            } else {
-                                                viewModel.disableBiometricLogin()
-                                                biometricEnabled = false
-                                            }
-                                        }
-                                    )
-                                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
+                                val lifecycleOwner = LocalLifecycleOwner.current
+                                var biometricCapability by remember {
+                                    mutableStateOf(BiometricAuthHelper.checkCapability(context))
                                 }
+                                DisposableEffect(lifecycleOwner, context) {
+                                    val observer = LifecycleEventObserver { _, event ->
+                                        if (event == Lifecycle.Event.ON_RESUME) {
+                                            biometricCapability = BiometricAuthHelper.checkCapability(context)
+                                            biometricEnabled = secureStorage.isBiometricEnrolled()
+                                        }
+                                    }
+                                    lifecycleOwner.lifecycle.addObserver(observer)
+                                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                                }
+
+                                NotificationToggleRow(
+                                    title = "Kuingia kwa Alama ya Kidole (Fingerprint)",
+                                    subtitle = when {
+                                        biometricEnabled && biometricCapability.isAvailable ->
+                                            "Imewashwa kwa ${secureStorage.getBiometricEnrolledEmail() ?: studentProfile.email}"
+                                        biometricCapability.isAvailable ->
+                                            "Wezesha ulinzi na uingiaji wa haraka bila kuandika nenosiri tena"
+                                        else ->
+                                            biometricCapability.statusMessage
+                                    },
+                                    isChecked = biometricEnabled && biometricCapability.isAvailable,
+                                    onCheckedChange = { checked ->
+                                        if (!biometricCapability.isAvailable) {
+                                            if (biometricCapability.needsDeviceEnrollment) {
+                                                val opened = BiometricAuthHelper.openDeviceBiometricSettings(context)
+                                                if (!opened) {
+                                                    viewModel.showNotification(biometricCapability.statusMessage, true)
+                                                }
+                                            } else {
+                                                viewModel.showNotification(biometricCapability.statusMessage, true)
+                                            }
+                                            return@NotificationToggleRow
+                                        }
+                                        if (checked) {
+                                            BiometricAuthHelper.authenticate(
+                                                context = context,
+                                                title = "Thibitisha Alama ya Kidole",
+                                                subtitle = "Wanyambi Class - Hifadhi uingiaji wa haraka",
+                                                onSuccess = {
+                                                    viewModel.enrollBiometricFromSession { ok, msg ->
+                                                        if (ok) {
+                                                            biometricEnabled = true
+                                                        } else if (msg == "NEEDS_PASSWORD") {
+                                                            showBiometricPasswordDialog = true
+                                                        } else {
+                                                            biometricEnabled = false
+                                                        }
+                                                    }
+                                                },
+                                                onError = { err ->
+                                                    biometricEnabled = false
+                                                    viewModel.showNotification(err, true)
+                                                }
+                                            )
+                                        } else {
+                                            viewModel.disableBiometricLogin()
+                                            biometricEnabled = false
+                                        }
+                                    }
+                                )
+
+                                if (!biometricCapability.isAvailable && biometricCapability.needsDeviceEnrollment) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (!BiometricAuthHelper.openDeviceBiometricSettings(context)) {
+                                                viewModel.showNotification(biometricCapability.statusMessage, true)
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("profile_open_biometric_settings_btn")
+                                    ) {
+                                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(16.dp), tint = IndigoPrimary)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Weka Alama ya Kidole Kwenye Simu (Settings)", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = IndigoPrimary)
+                                    }
+                                }
+
+                                HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

@@ -2,7 +2,9 @@ package com.example.data.security
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG
 import androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
@@ -132,6 +134,38 @@ object BiometricAuthHelper {
             prompt.authenticate(promptBuilder.build())
         }.onFailure { err ->
             onError(err.localizedMessage ?: "Imeshindikana kufungua sensa ya Alama ya Kidole.")
+        }
+    }
+
+    fun openDeviceBiometricSettings(context: Context): Boolean {
+        val enrollIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_BIOMETRIC_ENROLL).apply {
+                putExtra(
+                    Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
+                    BIOMETRIC_STRONG or BIOMETRIC_WEAK or DEVICE_CREDENTIAL
+                )
+            }
+        } else {
+            Intent(Settings.ACTION_SECURITY_SETTINGS)
+        }.apply {
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+
+        return runCatching {
+            context.startActivity(enrollIntent)
+            true
+        }.getOrElse {
+            runCatching {
+                val fallback = Intent(Settings.ACTION_SECURITY_SETTINGS).apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                context.startActivity(fallback)
+                true
+            }.getOrDefault(false)
         }
     }
 }

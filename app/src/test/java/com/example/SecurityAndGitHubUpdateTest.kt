@@ -269,4 +269,41 @@ class SecurityAndGitHubUpdateTest {
         )
         assertEquals("content://media/external/downloads/42", ready.publicDownloadUri)
     }
+
+    @Test
+    fun testAllSemestersOpenWithoutPasscodeForStudentsAndMaterialVisibilityExplicit() {
+        val repository = ClassroomRepository()
+        val viewModel = ClassroomViewModel(repository)
+
+        // Signed-in student can open all 6 semesters across all 3 years with NO semester passcode prompt
+        viewModel.switchRole(UserRole.STUDENT)
+        listOf("Y1S1", "Y1S2", "Y2S1", "Y2S2", "Y3S1", "Y3S2").forEach { semId ->
+            assertTrue("Semester $semId must open directly for students", viewModel.isSemesterUnlocked(semId))
+        }
+
+        // Confidential Admin/Faculty material gate remains locked unless valid Admin PIN is supplied
+        assertFalse(viewModel.isPrivateContentUnlocked.value)
+
+        // Firestore payload always writes explicit visibility ('public' or 'faculty') for student query rules
+        val firestoreRepo = com.example.data.repository.FirestoreClassroomRepository()
+        val publicMaterial = com.example.data.model.MaterialItem(
+            id = "mat_test_pub",
+            courseId = "AHP105",
+            semesterId = "Y1S2",
+            title = "Mikrobiolojia Nothi",
+            description = "Nothi za umma",
+            type = MaterialType.NOTES,
+            urlOrPath = "notes.pdf",
+            authorName = "Admin",
+            authorRole = UserRole.SUPER_ADMIN,
+            uploadedAt = "Leo",
+            isFacultyOnly = false
+        )
+        val publicMap = firestoreRepo.materialToMap(publicMaterial.id, publicMaterial)
+        assertEquals("public", publicMap["visibility"])
+
+        val facultyMaterial = publicMaterial.copy(id = "mat_test_priv", isFacultyOnly = true)
+        val facultyMap = firestoreRepo.materialToMap(facultyMaterial.id, facultyMaterial)
+        assertEquals("faculty", facultyMap["visibility"])
+    }
 }
