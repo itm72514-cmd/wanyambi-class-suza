@@ -119,6 +119,7 @@ dependencies {
   // implementation(libs.firebase.appcheck.debug)
   // implementation(libs.firebase.appcheck.playintegrity)
   implementation(libs.androidx.security.crypto)
+  implementation(libs.androidx.biometric)
   implementation(libs.androidx.media3.exoplayer)
   implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)

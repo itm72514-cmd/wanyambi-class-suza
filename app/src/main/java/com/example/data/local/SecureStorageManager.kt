@@ -201,6 +201,29 @@ class SecureStorageManager(context: Context) {
         return sharedPreferences.getString(KEY_GITHUB_UPDATE_REPO, "").orEmpty()
     }
 
+    fun setBiometricEnrolledAccount(email: String, isEnabled: Boolean) {
+        sharedPreferences.edit()
+            .putBoolean("biometric_enabled", isEnabled)
+            .putString("biometric_email", email.trim())
+            .apply()
+    }
+
+    fun isBiometricEnrolled(): Boolean {
+        return sharedPreferences.getBoolean("biometric_enabled", false) &&
+                !sharedPreferences.getString("biometric_email", "").isNullOrBlank()
+    }
+
+    fun getBiometricEnrolledEmail(): String {
+        return sharedPreferences.getString("biometric_email", "").orEmpty()
+    }
+
+    fun clearBiometricEnrollment() {
+        sharedPreferences.edit()
+            .remove("biometric_enabled")
+            .remove("biometric_email")
+            .apply()
+    }
+
     /**
      * Wipes all cached session data on logout or when an account is blocked.
      * Keeps the physical device UUID persistent so binding verification continues to work.

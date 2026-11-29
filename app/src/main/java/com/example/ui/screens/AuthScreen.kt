@@ -36,6 +36,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AuthResultType
+import com.example.data.security.BiometricAuthHelper
+import com.example.data.local.SecureStorageManager
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
 
@@ -531,6 +533,54 @@ fun AuthScreen(
                                 Icon(Icons.Default.Login, contentDescription = null)
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Ingia Darasani", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
+                        }
+
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        val secureStorage = remember { SecureStorageManager.getInstance(context) }
+                        val hasBiometricHardware = remember { BiometricAuthHelper.checkCapability(context).isAvailable }
+
+                        if (hasBiometricHardware) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    BiometricAuthHelper.authenticate(
+                                        context = context,
+                                        title = "Kuingia kwa Alama ya Kidole",
+                                        subtitle = "Wanyambi Class - Fingerprint Login",
+                                        description = "Thibitisha alama ya kidole kuingia kwenye darasa",
+                                        onSuccess = {
+                                            viewModel.showNotification("Alama ya kidole imethibitishwa kwa mafanikio!", false)
+                                            val enrolledEmail = secureStorage.getBiometricEnrolledEmail()
+                                            if (enrolledEmail.isNotBlank() && loginPassword.isNotBlank()) {
+                                                isLoading = true
+                                                viewModel.loginWithFirebase(enrolledEmail, loginPassword) { res, msg ->
+                                                    isLoading = false
+                                                    if (res == AuthResultType.SUCCESS) {
+                                                        errorMessage = null
+                                                    } else {
+                                                        errorMessage = msg
+                                                    }
+                                                }
+                                            } else {
+                                                errorMessage = "Tafadhali ingiza barua pepe na nenosiri mara ya kwanza ukiwa umewezesha Fingerprint."
+                                            }
+                                        },
+                                        onError = { err ->
+                                            errorMessage = err
+                                        }
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("biometric_login_btn")
+                            ) {
+                                Icon(Icons.Default.Fingerprint, contentDescription = null, tint = IndigoPrimary, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Ingia kwa Alama ya Kidole (Fingerprint)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             }
                         }
                     }

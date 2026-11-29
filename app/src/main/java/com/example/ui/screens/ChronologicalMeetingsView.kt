@@ -14,8 +14,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
@@ -771,44 +773,68 @@ fun ChronologicalMeetingCard(
                     ),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
-                        .weight(1.3f)
+                        .weight(1f)
                         .testTag("meeting_join_button_${meeting.id}")
                 ) {
                     Icon(
                         imageVector = if (meeting.isLive) Icons.Default.Sensors else Icons.Default.VideoCall,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = if (meeting.isLive) "Jiunge Live" else "Fungua Kiungo",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 12.sp
                     )
+                }
+
+                // Quick Admin Live Toggle Button (Washa / Zima Mkutano)
+                if (isAdmin) {
+                    FilledTonalButton(
+                        onClick = onToggleLive,
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = if (meeting.isLive) RoseContainer else SurfaceVariantLight,
+                            contentColor = if (meeting.isLive) RoseAccent else IndigoPrimary
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .testTag("meeting_quick_live_toggle_${meeting.id}")
+                    ) {
+                        Icon(
+                            imageVector = if (meeting.isLive) Icons.Default.StopCircle else Icons.Default.PlayCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(if (meeting.isLive) "Zima" else "Washa", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
 
                 // Secondary Action: Copy Link
                 OutlinedButton(
                     onClick = onCopyLink,
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp),
                     modifier = Modifier
-                        .weight(0.9f)
+                        .weight(0.7f)
                         .testTag("meeting_copy_link_${meeting.id}")
                 ) {
-                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Nakili", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("Nakili", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
 
                 // Add to Calendar
                 IconButton(
                     onClick = onAddToCalendar,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(36.dp)
                         .testTag("meeting_add_calendar_${meeting.id}")
                 ) {
-                    Icon(Icons.Default.CalendarMonth, contentDescription = "Ongeza Kalenda", tint = IndigoPrimary)
+                    Icon(Icons.Default.CalendarMonth, contentDescription = "Ongeza Kalenda", tint = IndigoPrimary, modifier = Modifier.size(18.dp))
                 }
 
                 // Transcribe discussion / meeting speech to Firestore
@@ -874,7 +900,9 @@ fun AdminScheduleMeetingDialog(
     var title by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
     var selectedDate by remember { mutableStateOf("Leo") }
+    var usePresetTime by remember { mutableStateOf(true) }
     var selectedTime by remember { mutableStateOf("16:30 Jioni") }
+    var customTimeInput by remember { mutableStateOf("") }
     var selectedDuration by remember { mutableStateOf("Dakika 60") }
     var selectedPlatform by remember { mutableStateOf("Classroom Live (Ndani ya App)") }
     var meetLink by remember { mutableStateOf("wanyambi-live-room") }
@@ -898,7 +926,8 @@ fun AdminScheduleMeetingDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 480.dp),
+                    .heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 OutlinedTextField(
@@ -939,24 +968,50 @@ fun AdminScheduleMeetingDialog(
                     }
                 }
 
-                // Time Selection Chips (Strict Selection - No manual typing)
-                Text("Chagua Saa ya Kuanza:", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    timePresets.chunked(3).forEach { rowPresets ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            rowPresets.forEach { preset ->
-                                FilterChip(
-                                    selected = selectedTime == preset,
-                                    onClick = { selectedTime = preset },
-                                    label = { Text(preset, fontSize = 11.sp) },
-                                    modifier = Modifier.weight(1f)
-                                )
+                // Time Selection: Chips or Custom Time Input
+                Text("Saa ya Kuanza (Chagua au Andika Maalum):", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = usePresetTime,
+                        onClick = { usePresetTime = true },
+                        label = { Text("Chagua Saa", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = !usePresetTime,
+                        onClick = { usePresetTime = false },
+                        label = { Text("Andika Saa Maalum", fontSize = 11.sp) }
+                    )
+                }
+
+                if (usePresetTime) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        timePresets.chunked(3).forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    FilterChip(
+                                        selected = selectedTime == preset,
+                                        onClick = { selectedTime = preset },
+                                        label = { Text(preset, fontSize = 11.sp) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    OutlinedTextField(
+                        value = customTimeInput,
+                        onValueChange = {
+                            customTimeInput = it
+                            if (it.isNotBlank()) selectedTime = it
+                        },
+                        label = { Text("Weka Saa Maalum (k.m. 15:45 Jioni)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("custom_meeting_time_input")
+                    )
                 }
 
                 // Platform Selection
@@ -1028,13 +1083,14 @@ fun AdminScheduleMeetingDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    val finalTime = if (!usePresetTime && customTimeInput.isNotBlank()) customTimeInput.trim() else selectedTime
                     if (title.isNotBlank()) {
                         val finalLink = if (selectedPlatform.contains("Classroom Live")) "wanyambi-live-room" else meetLink.trim()
                         onConfirm(
                             title.trim(),
                             desc.trim(),
                             selectedDate,
-                            selectedTime,
+                            finalTime,
                             selectedDuration,
                             selectedPlatform,
                             finalLink,

@@ -41,6 +41,8 @@ import com.example.BuildConfig
 import com.example.data.model.*
 import com.example.data.repository.MediaStorageManager
 import com.example.data.security.AppSecurityGuard
+import com.example.data.security.BiometricAuthHelper
+import com.example.data.local.SecureStorageManager
 import com.example.data.service.AppUpdateState
 import com.example.ui.ClassroomViewModel
 import com.example.ui.components.MaterialContentViewerDialog
@@ -755,6 +757,40 @@ fun StudentAccountProfileDialog(
                                     text = "Usalama & Kipindi cha Akaunti",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
+
+                                val secureStorage = remember { SecureStorageManager.getInstance(context) }
+                                var biometricEnabled by remember { mutableStateOf(secureStorage.isBiometricEnrolled()) }
+                                val hasBiometricHardware = remember { BiometricAuthHelper.checkCapability(context).isAvailable }
+
+                                if (hasBiometricHardware) {
+                                    NotificationToggleRow(
+                                        title = "Kuingia kwa Alama ya Kidole (Fingerprint)",
+                                        subtitle = "Wezesha ulinzi na uingiaji wa haraka kwa alama ya kidole",
+                                        isChecked = biometricEnabled,
+                                        onCheckedChange = { checked ->
+                                            if (checked) {
+                                                BiometricAuthHelper.authenticate(
+                                                    context = context,
+                                                    title = "Thibitisha Alama ya Kidole",
+                                                    subtitle = "Wanyambi Class - Kuunganisha Wasifu",
+                                                    onSuccess = {
+                                                        secureStorage.setBiometricEnrolledAccount(studentProfile.email, true)
+                                                        biometricEnabled = true
+                                                        viewModel.showNotification("Alama ya kidole imewezeshwa kwa mafanikio!", false)
+                                                    },
+                                                    onError = { err ->
+                                                        viewModel.showNotification(err, true)
+                                                    }
+                                                )
+                                            } else {
+                                                secureStorage.clearBiometricEnrollment()
+                                                biometricEnabled = false
+                                                viewModel.showNotification("Alama ya kidole imezimwa.", false)
+                                            }
+                                        }
+                                    )
+                                    HorizontalDivider(color = Color.LightGray.copy(alpha = 0.3f))
+                                }
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
