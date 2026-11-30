@@ -50,6 +50,43 @@ enum class MeetingChronologicalFilter(val label: String) {
     PAST("Iliyopita")
 }
 
+data class ChronologicalMeetingSections(
+    val liveMeetings: List<ClassMeeting>,
+    val todayMeetings: List<ClassMeeting>,
+    val tomorrowMeetings: List<ClassMeeting>,
+    val upcomingFutureMeetings: List<ClassMeeting>,
+    val pastMeetings: List<ClassMeeting>
+)
+
+fun partitionChronologicalMeetings(meetings: List<ClassMeeting>): ChronologicalMeetingSections {
+    val distinctMeetings = meetings.distinctBy {
+        it.id.ifBlank { "${it.title}_${it.scheduledDateEpochMs}" }
+    }
+    val live = mutableListOf<ClassMeeting>()
+    val today = mutableListOf<ClassMeeting>()
+    val tomorrow = mutableListOf<ClassMeeting>()
+    val future = mutableListOf<ClassMeeting>()
+    val past = mutableListOf<ClassMeeting>()
+
+    for (meeting in distinctMeetings) {
+        when {
+            meeting.isLive -> live.add(meeting)
+            meeting.isCompleted || meeting.dateDisplay.contains("Jana", ignoreCase = true) -> past.add(meeting)
+            meeting.dateDisplay.contains("Leo", ignoreCase = true) -> today.add(meeting)
+            meeting.dateDisplay.contains("Kesho", ignoreCase = true) -> tomorrow.add(meeting)
+            else -> future.add(meeting)
+        }
+    }
+
+    return ChronologicalMeetingSections(
+        liveMeetings = live,
+        todayMeetings = today,
+        tomorrowMeetings = tomorrow,
+        upcomingFutureMeetings = future,
+        pastMeetings = past
+    )
+}
+
 @Composable
 fun ChronologicalMeetingsView(
     viewModel: ClassroomViewModel,
@@ -107,17 +144,15 @@ fun ChronologicalMeetingsView(
         }
     }
 
-    // Section group splits for chronological timeline
-    val liveMeetings = filteredMeetings.filter { it.isLive }
-    val todayMeetings = filteredMeetings.filter { !it.isLive && !it.isCompleted && (it.dateDisplay.contains("Leo", ignoreCase = true)) }
-    val tomorrowMeetings = filteredMeetings.filter { !it.isLive && !it.isCompleted && (it.dateDisplay.contains("Kesho", ignoreCase = true)) }
-    val upcomingFutureMeetings = filteredMeetings.filter {
-        !it.isLive && !it.isCompleted &&
-                !it.dateDisplay.contains("Leo", ignoreCase = true) &&
-                !it.dateDisplay.contains("Kesho", ignoreCase = true) &&
-                !it.dateDisplay.contains("Jana", ignoreCase = true)
+    // Mutually exclusive section group splits for chronological timeline (prevents duplicate LazyColumn keys)
+    val sections = remember(filteredMeetings) {
+        partitionChronologicalMeetings(filteredMeetings)
     }
-    val pastMeetings = filteredMeetings.filter { it.isCompleted || it.dateDisplay.contains("Jana", ignoreCase = true) }
+    val liveMeetings = sections.liveMeetings
+    val todayMeetings = sections.todayMeetings
+    val tomorrowMeetings = sections.tomorrowMeetings
+    val upcomingFutureMeetings = sections.upcomingFutureMeetings
+    val pastMeetings = sections.pastMeetings
 
     Box(modifier = modifier.fillMaxSize()) {
         LazyColumn(
@@ -170,7 +205,7 @@ fun ChronologicalMeetingsView(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(MeetingChronologicalFilter.values()) { filter ->
+                    items(MeetingChronologicalFilter.values(), key = { "filter_${it.name}" }) { filter ->
                         FilterChip(
                             selected = selectedFilter == filter,
                             onClick = { selectedFilter = filter },
@@ -205,7 +240,7 @@ fun ChronologicalMeetingsView(
                         icon = Icons.Default.RadioButtonChecked
                     )
                 }
-                items(liveMeetings, key = { it.id }) { meeting ->
+                items(liveMeetings, key = { "live_${it.id}" }) { meeting ->
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
@@ -232,7 +267,7 @@ fun ChronologicalMeetingsView(
                         icon = Icons.Default.Today
                     )
                 }
-                items(todayMeetings, key = { it.id }) { meeting ->
+                items(todayMeetings, key = { "today_${it.id}" }) { meeting ->
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
@@ -259,7 +294,7 @@ fun ChronologicalMeetingsView(
                         icon = Icons.Default.Event
                     )
                 }
-                items(tomorrowMeetings, key = { it.id }) { meeting ->
+                items(tomorrowMeetings, key = { "tomorrow_${it.id}" }) { meeting ->
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
@@ -286,7 +321,7 @@ fun ChronologicalMeetingsView(
                         icon = Icons.Default.DateRange
                     )
                 }
-                items(upcomingFutureMeetings, key = { it.id }) { meeting ->
+                items(upcomingFutureMeetings, key = { "future_${it.id}" }) { meeting ->
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,
@@ -313,7 +348,7 @@ fun ChronologicalMeetingsView(
                         icon = Icons.Default.History
                     )
                 }
-                items(pastMeetings, key = { it.id }) { meeting ->
+                items(pastMeetings, key = { "past_${it.id}" }) { meeting ->
                     ChronologicalMeetingCard(
                         meeting = meeting,
                         isAdmin = isAdminOrCr,

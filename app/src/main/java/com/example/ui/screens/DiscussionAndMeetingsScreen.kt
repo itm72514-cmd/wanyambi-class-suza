@@ -1762,7 +1762,7 @@ fun MeetingTranscriptsTabContent(
                         .heightIn(max = 300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(meetings) { meeting ->
+                    items(meetings.distinctBy { it.id }, key = { "pick_${it.id}" }) { meeting ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = SurfaceVariantLight,

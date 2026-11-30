@@ -129,12 +129,8 @@ fun InAppLiveMeetingRoomDialog(
     val speechError by transcriber.errorMessage.collectAsState()
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    val previewView = remember(context) {
-        PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-        }
-    }
+    var activePreviewView by remember { mutableStateOf<PreviewView?>(null) }
+    var boundPreviewUseCase by remember { mutableStateOf<Preview?>(null) }
 
     val listState = rememberLazyListState()
 
@@ -145,6 +141,14 @@ fun InAppLiveMeetingRoomDialog(
                 .joinToString(" ")
                 .takeLast(180)
         }
+    }
+
+    // Mirror Compose state into thread-safe refs for Dispatchers.IO AudioRecord callback
+    val captionsEnabledRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val latestCaptionRef = remember { java.util.concurrent.atomic.AtomicReference("") }
+    LaunchedEffect(showCaptions, latestCaptionText) {
+        captionsEnabledRef.set(showCaptions)
+        latestCaptionRef.set(latestCaptionText)
     }
 
     fun startMicTransmission() {
@@ -160,7 +164,7 @@ fun InAppLiveMeetingRoomDialog(
                 audioBase64 = audioBase64,
                 rmsLevel = rms,
                 seq = seq,
-                captionText = if (showCaptions) latestCaptionText else ""
+                captionText = if (captionsEnabledRef.get()) latestCaptionRef.get() else ""
             )
         }
         viewModel.updateSelfMediaState(
@@ -237,8 +241,10 @@ fun InAppLiveMeetingRoomDialog(
 
     // Observe room & join lobby/room immediately
     LaunchedEffect(liveMeeting.id) {
-        viewModel.startObservingMeetingRoom(liveMeeting.id)
-        viewModel.joinMeetingRoom(liveMeeting)
+        if (liveMeeting.id.isNotBlank()) {
+            viewModel.startObservingMeetingRoom(liveMeeting.id)
+            viewModel.joinMeetingRoom(liveMeeting)
+        }
     }
 
     // Start AudioTrack playback whenever admitted (completely independent of Captions ON/OFF)
@@ -283,70 +289,105 @@ fun InAppLiveMeetingRoomDialog(
         }
     }
 
+    // Keep CameraX Preview surface synced safely when PreviewView switches between Full Stage and PiP
+    LaunchedEffect(boundPreviewUseCase, activePreviewView, isCameraActive, isAdmitted) {
+        runCatching {
+            boundPreviewUseCase?.surfaceProvider = if (isCameraActive && isAdmitted) {
+                activePreviewView?.surfaceProvider
+            } else {
+                null
+            }
+        }
+    }
+
     // Bind / Unbind CameraX when local camera is active & admitted
     DisposableEffect(isCameraActive, useFrontCamera, isAdmitted, lifecycleOwner) {
         var boundProvider: ProcessCameraProvider? = null
+        var isDisposed = false
         if (isCameraActive && isAdmitted && mediaEngine.hasCameraPermission()) {
-            val providerFuture = ProcessCameraProvider.getInstance(context)
-            val mainExecutor = ContextCompat.getMainExecutor(context)
-            val listener = Runnable {
-                runCatching {
-                    val provider = providerFuture.get()
-                    boundProvider = provider
-                    val selector = if (useFrontCamera) {
-                        CameraSelector.DEFAULT_FRONT_CAMERA
-                    } else {
-                        CameraSelector.DEFAULT_BACK_CAMERA
-                    }
-                    val preview = Preview.Builder().build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
-                    var lastFrameSentMs = 0L
-                    var frameSeq = 0L
-                    val analysis = ImageAnalysis.Builder()
-                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                        .build()
-                        .also { analyzer ->
-                            analyzer.setAnalyzer(cameraExecutor) { imageProxy ->
-                                try {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastFrameSentMs >= 700L) {
-                                        lastFrameSentMs = now
-                                        val b64 = mediaEngine.encodeImageProxyToJpegBase64(
-                                            imageProxy = imageProxy,
-                                            isFrontCamera = useFrontCamera
-                                        )
-                                        if (!b64.isNullOrBlank()) {
-                                            frameSeq += 1L
-                                            viewModel.publishMeetingVideoFrame(
-                                                meetingId = liveMeeting.id,
-                                                frameBase64 = b64,
-                                                isCameraOn = true,
-                                                seq = frameSeq
-                                            )
+            val providerFutureResult = runCatching { ProcessCameraProvider.getInstance(context) }
+            val providerFuture = providerFutureResult.getOrNull()
+            if (providerFuture == null) {
+                isCameraActive = false
+                Toast.makeText(
+                    context,
+                    "Kamera ya kifaa haikupatikana kwa sasa.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                val mainExecutor = ContextCompat.getMainExecutor(context)
+                val listener = Runnable {
+                    if (isDisposed || !isCameraActive || !isAdmitted) return@Runnable
+                    runCatching {
+                        val provider = providerFuture.get()
+                        if (isDisposed || !isCameraActive || !isAdmitted) return@Runnable
+                        boundProvider = provider
+                        val selector = if (useFrontCamera) {
+                            CameraSelector.DEFAULT_FRONT_CAMERA
+                        } else {
+                            CameraSelector.DEFAULT_BACK_CAMERA
+                        }
+                        val preview = Preview.Builder().build().also {
+                            it.surfaceProvider = activePreviewView?.surfaceProvider
+                        }
+                        boundPreviewUseCase = preview
+                        var lastFrameSentMs = 0L
+                        var frameSeq = 0L
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                            .also { analyzer ->
+                                analyzer.setAnalyzer(cameraExecutor) { imageProxy ->
+                                    try {
+                                        if (!isDisposed && isCameraActive && isAdmitted) {
+                                            val now = System.currentTimeMillis()
+                                            if (now - lastFrameSentMs >= 700L) {
+                                                lastFrameSentMs = now
+                                                val b64 = mediaEngine.encodeImageProxyToJpegBase64(
+                                                    imageProxy = imageProxy,
+                                                    isFrontCamera = useFrontCamera
+                                                )
+                                                if (!b64.isNullOrBlank()) {
+                                                    frameSeq += 1L
+                                                    viewModel.publishMeetingVideoFrame(
+                                                        meetingId = liveMeeting.id,
+                                                        frameBase64 = b64,
+                                                        isCameraOn = true,
+                                                        seq = frameSeq
+                                                    )
+                                                }
+                                            }
                                         }
+                                    } catch (_: Throwable) {
+                                        // Guard analyzer executor from vendor camera frame issues
+                                    } finally {
+                                        runCatching { imageProxy.close() }
                                     }
-                                } finally {
-                                    imageProxy.close()
                                 }
                             }
-                        }
 
-                    provider.unbindAll()
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                }.onFailure { err ->
-                    isCameraActive = false
-                    Toast.makeText(
-                        context,
-                        "Kamera haikuweza kuwashwa: ${err.localizedMessage ?: "Jaribu tena"}",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                        provider.unbindAll()
+                        provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+                    }.onFailure { err ->
+                        isCameraActive = false
+                        Toast.makeText(
+                            context,
+                            "Kamera haikuweza kuwashwa: ${err.localizedMessage ?: "Jaribu tena"}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
+                runCatching { providerFuture.addListener(listener, mainExecutor) }
+                    .onFailure {
+                        isCameraActive = false
+                    }
             }
-            providerFuture.addListener(listener, mainExecutor)
         }
 
         onDispose {
+            isDisposed = true
+            runCatching { boundPreviewUseCase?.surfaceProvider = null }
+            boundPreviewUseCase = null
             runCatching { boundProvider?.unbindAll() }
         }
     }
@@ -592,10 +633,28 @@ fun InAppLiveMeetingRoomDialog(
                             )
                         }
                         isCameraActive -> {
-                            AndroidView(
-                                factory = { previewView },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            key("full_cam_preview") {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PreviewView(ctx).apply {
+                                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (activePreviewView !== view) {
+                                            activePreviewView = view
+                                        }
+                                    },
+                                    onRelease = { view ->
+                                        if (activePreviewView === view) {
+                                            boundPreviewUseCase?.surfaceProvider = null
+                                            activePreviewView = null
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                         else -> {
                             val activeSpeakerName = audioChunks.lastOrNull()?.senderName
@@ -664,10 +723,28 @@ fun InAppLiveMeetingRoomDialog(
                                 .border(2.dp, EmeraldAccent, RoundedCornerShape(12.dp))
                                 .clickable { selectedSpotlightUid = currentUid }
                         ) {
-                            AndroidView(
-                                factory = { previewView },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            key("pip_cam_preview") {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PreviewView(ctx).apply {
+                                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                            scaleType = PreviewView.ScaleType.FILL_CENTER
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (activePreviewView !== view) {
+                                            activePreviewView = view
+                                        }
+                                    },
+                                    onRelease = { view ->
+                                        if (activePreviewView === view) {
+                                            boundPreviewUseCase?.surfaceProvider = null
+                                            activePreviewView = null
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
 

@@ -168,13 +168,15 @@ class MeetingMediaEngine(private val context: Context) {
         captureJob = engineScope.launch {
             var recorder: AudioRecord? = null
             try {
-                val minBufBytes = AudioRecord.getMinBufferSize(
+                val rawMinBuf = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE_HZ,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(CHUNK_SAMPLES * 2)
+                )
+                val safeBufBytes = (if (rawMinBuf > 0) rawMinBuf else CHUNK_SAMPLES * 2)
+                    .coerceAtLeast(CHUNK_SAMPLES * 2) * 2
 
-                recorder = createAudioRecord(minBufBytes * 2)
+                recorder = createAudioRecord(safeBufBytes)
                 if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
                     _audioEngineError.value = "Maikrofoni ya kifaa haikupatikana kwa sauti ya moja kwa moja."
                     return@launch
@@ -182,6 +184,10 @@ class MeetingMediaEngine(private val context: Context) {
 
                 audioRecord = recorder
                 recorder.startRecording()
+                if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                    _audioEngineError.value = "Maikrofoni inatumika na mfumo mwingine kwa sasa."
+                    return@launch
+                }
                 _isCapturingAudio.value = true
 
                 val readBuffer = ShortArray(1024)
@@ -205,7 +211,7 @@ class MeetingMediaEngine(private val context: Context) {
                                     val ulaw = encodePcm16ToMuLawBytes(accumulator, accCount)
                                     val encoded = Base64.encodeToString(ulaw, Base64.NO_WRAP)
                                     chunkSequence += 1L
-                                    onChunkReady(encoded, rms, chunkSequence)
+                                    runCatching { onChunkReady(encoded, rms, chunkSequence) }
                                 }
                                 accCount = 0
                             }
@@ -215,10 +221,12 @@ class MeetingMediaEngine(private val context: Context) {
                         break
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: SecurityException) {
                 _audioEngineError.value = "Ruhusa ya maikrofoni inahitajika."
-            } catch (e: Exception) {
-                Log.w(TAG, "Audio capture stopped: ${e.message}")
+            } catch (t: Throwable) {
+                Log.w(TAG, "Audio capture stopped: ${t.message}")
             } finally {
                 _isCapturingAudio.value = false
                 _micRmsLevel.value = 0f
@@ -264,21 +272,17 @@ class MeetingMediaEngine(private val context: Context) {
         audioRecord = null
     }
 
-    fun startAudioPlayback() {
-        if (playbackJob?.isActive == true) return
-        playbackJob = engineScope.launch {
-            var track: AudioTrack? = null
-            try {
-                val minBufBytes = AudioTrack.getMinBufferSize(
-                    SAMPLE_RATE_HZ,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(CHUNK_SAMPLES * 2)
-
-                track = AudioTrack.Builder()
+    private fun createAudioTrack(bufferSizeInBytes: Int): AudioTrack? {
+        val usages = listOf(
+            AudioAttributes.USAGE_VOICE_COMMUNICATION,
+            AudioAttributes.USAGE_MEDIA
+        )
+        for (usage in usages) {
+            val candidate = runCatching {
+                AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                            .setUsage(usage)
                             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                             .build()
                     )
@@ -289,26 +293,49 @@ class MeetingMediaEngine(private val context: Context) {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                             .build()
                     )
-                    .setBufferSizeInBytes(minBufBytes * 2)
+                    .setBufferSizeInBytes(bufferSizeInBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
+            }.getOrNull()
+            if (candidate != null && candidate.state == AudioTrack.STATE_INITIALIZED) {
+                return candidate
+            }
+            runCatching { candidate?.release() }
+        }
+        return null
+    }
 
-                if (track.state != AudioTrack.STATE_INITIALIZED) {
-                    runCatching { track.release() }
-                    return@launch
-                }
+    fun startAudioPlayback() {
+        if (playbackJob?.isActive == true) return
+        playbackJob = engineScope.launch {
+            var track: AudioTrack? = null
+            try {
+                val rawMinBuf = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                val safeBufBytes = (if (rawMinBuf > 0) rawMinBuf else CHUNK_SAMPLES * 2)
+                    .coerceAtLeast(CHUNK_SAMPLES * 2) * 2
 
+                track = createAudioTrack(safeBufBytes) ?: return@launch
                 audioTrack = track
                 track.play()
 
                 for (pcmBytes in playbackChannel) {
                     if (!isActive) break
-                    if (!_isSpeakerMuted.value && pcmBytes.isNotEmpty()) {
-                        track.write(pcmBytes, 0, pcmBytes.size)
+                    if (!_isSpeakerMuted.value && pcmBytes.isNotEmpty() && track.state == AudioTrack.STATE_INITIALIZED) {
+                        val written = track.write(pcmBytes, 0, pcmBytes.size)
+                        if (written < 0) {
+                            Log.w(TAG, "AudioTrack write returned $written")
+                            break
+                        }
                     }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "AudioTrack playback ended: ${e.message}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioTrack playback ended: ${t.message}")
             } finally {
                 runCatching { track?.pause() }
                 runCatching { track?.flush() }
@@ -346,8 +373,10 @@ class MeetingMediaEngine(private val context: Context) {
 
             runCatching {
                 val ulawBytes = Base64.decode(chunk.audioBase64, Base64.DEFAULT)
-                val pcmBytes = decodeMuLawBytesToPcm16LittleEndian(ulawBytes)
-                playbackChannel.trySend(pcmBytes)
+                if (ulawBytes.isNotEmpty()) {
+                    val pcmBytes = decodeMuLawBytesToPcm16LittleEndian(ulawBytes)
+                    playbackChannel.trySend(pcmBytes)
+                }
             }
         }
     }

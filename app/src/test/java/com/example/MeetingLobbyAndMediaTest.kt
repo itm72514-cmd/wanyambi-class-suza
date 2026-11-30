@@ -9,6 +9,7 @@ import com.example.data.repository.ClassroomRepository
 import com.example.data.repository.FirestoreClassroomRepository
 import com.example.data.service.MeetingMediaEngine
 import com.example.data.service.MeetingSpeechTranscriber
+import com.example.ui.screens.partitionChronologicalMeetings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -188,5 +189,104 @@ class MeetingLobbyAndMediaTest {
         // Admit single restores ADMITTED status
         repo.admitParticipant(meeting.id, targetUid)
         assertEquals(MeetingParticipantStatus.ADMITTED, repo.meetingParticipants.value.first { it.userId == targetUid }.status)
+    }
+
+    @Test
+    fun partitionChronologicalMeetingsNeverDuplicatesIdsAcrossSections() {
+        val completedButLive = ClassMeeting(
+            id = "meet_live_past",
+            title = "Kipindi Kilichowashwa Tena",
+            description = "Marudio",
+            scheduledTime = "Jana saa 14:00",
+            duration = "Dakika 60",
+            platform = "Classroom Live (Ndani ya App)",
+            meetLink = "wanyambi-live-room",
+            hostName = "Msimamizi",
+            dateDisplay = "Jana",
+            timeDisplay = "14:00",
+            isLive = true,
+            isCompleted = true
+        )
+        val duplicateIdItem = completedButLive.copy(title = "Nakala ya Pili")
+        val todayAndTomorrowText = ClassMeeting(
+            id = "meet_mixed_label",
+            title = "Mjadala",
+            description = "Leo na Kesho",
+            scheduledTime = "Leo / Kesho",
+            duration = "Dakika 30",
+            platform = "Classroom Live (Ndani ya App)",
+            meetLink = "wanyambi-live-room",
+            hostName = "CR",
+            dateDisplay = "Leo / Kesho",
+            timeDisplay = "16:00",
+            isLive = false,
+            isCompleted = false
+        )
+        val pastItem = ClassMeeting(
+            id = "meet_past_only",
+            title = "Kikao Kilichopita",
+            description = "Jana",
+            scheduledTime = "Jana saa 10:00",
+            duration = "Dakika 45",
+            platform = "Classroom Live (Ndani ya App)",
+            meetLink = "wanyambi-live-room",
+            hostName = "Mwalimu",
+            dateDisplay = "Jana",
+            timeDisplay = "10:00",
+            isLive = false,
+            isCompleted = false
+        )
+
+        val sections = partitionChronologicalMeetings(
+            listOf(completedButLive, duplicateIdItem, todayAndTomorrowText, pastItem)
+        )
+
+        val allIds = (
+            sections.liveMeetings +
+                sections.todayMeetings +
+                sections.tomorrowMeetings +
+                sections.upcomingFutureMeetings +
+                sections.pastMeetings
+            ).map { it.id }
+
+        assertEquals(allIds.size, allIds.toSet().size)
+        assertEquals(listOf("meet_live_past"), sections.liveMeetings.map { it.id })
+        assertEquals(listOf("meet_mixed_label"), sections.todayMeetings.map { it.id })
+        assertTrue(sections.tomorrowMeetings.isEmpty())
+        assertEquals(listOf("meet_past_only"), sections.pastMeetings.map { it.id })
+    }
+
+    @Test
+    fun repositoryGuardsBlankAndInvalidMeetingRoomIdsSafely() {
+        val repo = ClassroomRepository()
+        val initialCount = repo.meetings.value.size
+
+        repo.startObservingMeetingRoom("")
+        repo.startObservingMeetingRoom("invalid/path")
+        repo.joinMeetingRoom(
+            ClassMeeting(
+                id = "",
+                title = "Batili",
+                description = "",
+                scheduledTime = "Leo",
+                duration = "30m",
+                platform = "Classroom Live",
+                meetLink = "",
+                hostName = "Admin"
+            )
+        )
+        repo.leaveMeetingRoom("invalid/path")
+        repo.publishMeetingAudioChunk("", "AAAA", 0.5f, 1L)
+        repo.publishMeetingVideoFrame("bad/id", "frame", true, 1L)
+
+        assertTrue(repo.meetingParticipants.value.isEmpty())
+        assertTrue(repo.meetingAudioChunks.value.isEmpty())
+
+        val firstMeeting = repo.meetings.value.first()
+        repo.toggleMeetingLive(firstMeeting.id, true)
+        assertTrue(repo.meetings.value.first { it.id == firstMeeting.id }.isLive)
+        repo.toggleMeetingLive(firstMeeting.id, false)
+        assertFalse(repo.meetings.value.first { it.id == firstMeeting.id }.isLive)
+        assertEquals(initialCount, repo.meetings.value.size)
     }
 }

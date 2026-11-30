@@ -24,9 +24,12 @@
 
 # Keep CameraX, Biometric, and Media3
 -keep class androidx.camera.** { *; }
+-keep class androidx.concurrent.futures.** { *; }
+-keep class com.google.common.util.concurrent.ListenableFuture { *; }
 -keep class androidx.biometric.** { *; }
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.camera.**
+-dontwarn androidx.concurrent.futures.**
 
 # Keep Coroutines & OkHttp
 -keepnames class kotlinx.coroutines.internal.MainDispatcherFactory {}

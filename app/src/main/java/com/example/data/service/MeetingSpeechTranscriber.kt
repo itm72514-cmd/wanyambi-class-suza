@@ -113,9 +113,9 @@ class MeetingSpeechTranscriber(
                 speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext).apply {
                     setRecognitionListener(this@MeetingSpeechTranscriber)
                 }
-            } catch (e: Exception) {
-                Log.e("SpeechTranscriber", "Failed to create SpeechRecognizer", e)
-                _errorMessage.value = "Hitilafu ya kuanzisha manukuu ya sauti: ${e.localizedMessage ?: "Jaribu tena"}"
+            } catch (t: Throwable) {
+                Log.e("SpeechTranscriber", "Failed to create SpeechRecognizer", t)
+                _errorMessage.value = "Hitilafu ya kuanzisha manukuu ya sauti: ${t.localizedMessage ?: "Jaribu tena"}"
             }
         }
     }
@@ -160,9 +160,9 @@ class MeetingSpeechTranscriber(
             recognizer.startListening(intent)
             _isListening.value = true
             _statusMessage.value = "Manukuu ya sauti yamewashwa... Zungumza sasa"
-        } catch (e: Exception) {
-            Log.e("SpeechTranscriber", "Error starting listening", e)
-            _errorMessage.value = "Hitilafu wakati wa kusikiliza: ${e.message ?: "Jaribu tena"}"
+        } catch (t: Throwable) {
+            Log.e("SpeechTranscriber", "Error starting listening", t)
+            _errorMessage.value = "Hitilafu wakati wa kusikiliza: ${t.message ?: "Jaribu tena"}"
             _isListening.value = false
         }
     }
