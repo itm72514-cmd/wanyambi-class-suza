@@ -62,6 +62,7 @@ class FirestoreClassroomRepository(
         const val SUBCOLLECTION_PARTICIPANTS = "participants"
         const val SUBCOLLECTION_AUDIO_CHUNKS = "audio_chunks"
         const val SUBCOLLECTION_VIDEO_FRAMES = "video_frames"
+        const val SUBCOLLECTION_RTC_SIGNALS = "rtc_signals"
     }
 
     // =========================================================================
@@ -490,6 +491,38 @@ class FirestoreClassroomRepository(
         isCameraOn = data["isCameraOn"] as? Boolean ?: false,
         width = (data["width"] as? Number)?.toInt() ?: 240,
         height = (data["height"] as? Number)?.toInt() ?: 180,
+        seq = (data["seq"] as? Number)?.toLong() ?: 0L,
+        timestampEpochMs = (data["timestampEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+    )
+
+    fun rtcSignalToMap(signal: MeetingRtcSignal): Map<String, Any?> = mapOf(
+        "id" to signal.id,
+        "meetingId" to signal.meetingId,
+        "pairId" to signal.pairId,
+        "type" to signal.type,
+        "fromUid" to signal.fromUid,
+        "toUid" to signal.toUid,
+        "sdp" to signal.sdp,
+        "candidate" to signal.candidate,
+        "sdpMid" to signal.sdpMid,
+        "sdpMLineIndex" to signal.sdpMLineIndex,
+        "sessionEpochMs" to signal.sessionEpochMs,
+        "seq" to signal.seq,
+        "timestampEpochMs" to signal.timestampEpochMs
+    )
+
+    fun rtcSignalFromMap(id: String, data: Map<String, Any?>): MeetingRtcSignal = MeetingRtcSignal(
+        id = id,
+        meetingId = data["meetingId"] as? String ?: "",
+        pairId = data["pairId"] as? String ?: "",
+        type = data["type"] as? String ?: "",
+        fromUid = data["fromUid"] as? String ?: "",
+        toUid = data["toUid"] as? String ?: "",
+        sdp = data["sdp"] as? String ?: "",
+        candidate = data["candidate"] as? String ?: "",
+        sdpMid = data["sdpMid"] as? String ?: "",
+        sdpMLineIndex = (data["sdpMLineIndex"] as? Number)?.toInt() ?: 0,
+        sessionEpochMs = (data["sessionEpochMs"] as? Number)?.toLong() ?: 0L,
         seq = (data["seq"] as? Number)?.toLong() ?: 0L,
         timestampEpochMs = (data["timestampEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
     )

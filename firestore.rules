@@ -193,10 +193,23 @@ service cloud.firestore {
           || (approvedAndBound()
             && request.auth.uid == userId
             && resource.data.status != 'denied'
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'name', 'role', 'isMicOn', 'isCameraOn', 'isHandRaised',
-              'isSpeaking', 'liveCaption', 'lastActiveEpochMs'
-            ]));
+            && (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'name', 'role', 'isMicOn', 'isCameraOn', 'isHandRaised',
+                'isSpeaking', 'liveCaption', 'joinedAtEpochMs', 'lastActiveEpochMs'
+              ])
+              || (
+                request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                  'name', 'role', 'status', 'isMicOn', 'isCameraOn', 'isHandRaised',
+                  'isSpeaking', 'liveCaption', 'joinedAtEpochMs', 'lastActiveEpochMs'
+                ])
+                && request.resource.data.status == 'admitted'
+                && (
+                  !exists(/databases/$(database)/documents/class_meetings/$(meetingId))
+                  || get(/databases/$(database)/documents/class_meetings/$(meetingId)).data.requireHostApproval != true
+                )
+              )
+            ));
         allow delete: if isStaff()
           || (approvedAndBound() && isCrDoc())
           || (approvedAndBound() && request.auth.uid == userId && resource.data.status != 'denied');
@@ -229,6 +242,20 @@ service cloud.firestore {
         allow delete: if isStaff()
           || (approvedAndBound() && isCrDoc())
           || (approvedAndBound() && request.auth.uid == userId);
+      }
+
+      match /rtc_signals/{signalId} {
+        allow read: if isStaff() || approvedAndBound();
+        allow create, update: if (isStaff() || (approvedAndBound() && isCrDoc()))
+          || (approvedAndBound()
+            && request.resource.data.fromUid == request.auth.uid
+            && (
+              !exists(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid))
+              || get(/databases/$(database)/documents/class_meetings/$(meetingId)/participants/$(request.auth.uid)).data.status == 'admitted'
+            ));
+        allow delete: if isStaff()
+          || (approvedAndBound() && isCrDoc())
+          || (approvedAndBound() && (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid));
       }
     }
 

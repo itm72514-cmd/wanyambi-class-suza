@@ -4,11 +4,13 @@ import android.speech.SpeechRecognizer
 import com.example.data.model.ClassMeeting
 import com.example.data.model.MeetingParticipant
 import com.example.data.model.MeetingParticipantStatus
+import com.example.data.model.MeetingRtcSignal
 import com.example.data.model.UserRole
 import com.example.data.repository.ClassroomRepository
 import com.example.data.repository.FirestoreClassroomRepository
 import com.example.data.service.MeetingMediaEngine
 import com.example.data.service.MeetingSpeechTranscriber
+import com.example.data.service.WebRtcMeetingEngine
 import com.example.ui.screens.partitionChronologicalMeetings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -288,5 +290,87 @@ class MeetingLobbyAndMediaTest {
         repo.toggleMeetingLive(firstMeeting.id, false)
         assertFalse(repo.meetings.value.first { it.id == firstMeeting.id }.isLive)
         assertEquals(initialCount, repo.meetings.value.size)
+    }
+
+    @Test
+    fun firestoreRtcSignalRoundTripPreservesOfferAndIceFields() {
+        val repo = FirestoreClassroomRepository(customFirestore = null, databaseId = "test-db")
+        val offerSignal = MeetingRtcSignal(
+            id = "offer_u1__u2_u1",
+            meetingId = "meet_01",
+            pairId = "u1__u2",
+            type = "offer",
+            fromUid = "u1",
+            toUid = "u2",
+            sdp = "v=0\r\no=- 123 2 IN IP4 127.0.0.1\r\n",
+            sessionEpochMs = 1733000001000L,
+            seq = 1L,
+            timestampEpochMs = 1733000002000L
+        )
+        val decodedOffer = repo.rtcSignalFromMap(offerSignal.id, repo.rtcSignalToMap(offerSignal))
+        assertEquals("offer", decodedOffer.type)
+        assertEquals("u1", decodedOffer.fromUid)
+        assertEquals("u2", decodedOffer.toUid)
+        assertEquals("u1__u2", decodedOffer.pairId)
+        assertEquals(offerSignal.sdp, decodedOffer.sdp)
+        assertEquals(1733000001000L, decodedOffer.sessionEpochMs)
+
+        val iceSignal = MeetingRtcSignal(
+            id = "ice_u1__u2_u1_1",
+            meetingId = "meet_01",
+            pairId = "u1__u2",
+            type = "candidate",
+            fromUid = "u1",
+            toUid = "u2",
+            candidate = "candidate:1 1 UDP 2122252543 192.168.1.10 54321 typ host",
+            sdpMid = "0",
+            sdpMLineIndex = 0,
+            sessionEpochMs = 1733000001000L,
+            seq = 2L,
+            timestampEpochMs = 1733000003000L
+        )
+        val decodedIce = repo.rtcSignalFromMap(iceSignal.id, repo.rtcSignalToMap(iceSignal))
+        assertEquals("candidate", decodedIce.type)
+        assertEquals(iceSignal.candidate, decodedIce.candidate)
+        assertEquals("0", decodedIce.sdpMid)
+        assertEquals(0, decodedIce.sdpMLineIndex)
+        assertEquals(2L, decodedIce.seq)
+    }
+
+    @Test
+    fun webRtcPeerRoleAssignmentIsDeterministicAndGlareFree() {
+        val uidAlpha = "uid_aaa_host"
+        val uidBeta = "uid_bbb_student"
+
+        assertEquals(
+            WebRtcMeetingEngine.deterministicPairId(uidAlpha, uidBeta),
+            WebRtcMeetingEngine.deterministicPairId(uidBeta, uidAlpha)
+        )
+
+        // Exactly one side initiates offers; the other side acts as polite responder
+        assertTrue(WebRtcMeetingEngine.shouldInitiateOffer(uidAlpha, uidBeta))
+        assertFalse(WebRtcMeetingEngine.shouldInitiateOffer(uidBeta, uidAlpha))
+        assertFalse(WebRtcMeetingEngine.isPolitePeer(uidAlpha, uidBeta))
+        assertTrue(WebRtcMeetingEngine.isPolitePeer(uidBeta, uidAlpha))
+
+        // Invalid or blank peer IDs never initiate offers
+        assertFalse(WebRtcMeetingEngine.shouldInitiateOffer("", uidBeta))
+        assertFalse(WebRtcMeetingEngine.shouldInitiateOffer(uidAlpha, ""))
+    }
+
+    @Test
+    fun repositoryGuardsSendMeetingRtcSignalOnInvalidInputs() {
+        val repo = ClassroomRepository()
+        // Blank meetingId, slash in meetingId, and blank recipient must safely no-op without throwing
+        repo.sendMeetingRtcSignal(
+            MeetingRtcSignal(meetingId = "", pairId = "a__b", type = "offer", fromUid = "a", toUid = "b", sdp = "v=0")
+        )
+        repo.sendMeetingRtcSignal(
+            MeetingRtcSignal(meetingId = "bad/id", pairId = "a__b", type = "offer", fromUid = "a", toUid = "b", sdp = "v=0")
+        )
+        repo.sendMeetingRtcSignal(
+            MeetingRtcSignal(meetingId = "meet_01", pairId = "a__b", type = "offer", fromUid = "a", toUid = "", sdp = "v=0")
+        )
+        assertTrue(repo.meetingRtcSignals.value.isEmpty())
     }
 }

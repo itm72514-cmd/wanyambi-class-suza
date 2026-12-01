@@ -256,6 +256,12 @@ class ClassroomRepository(
     private val _meetingVideoFrames = MutableStateFlow<List<MeetingVideoFrame>>(emptyList())
     val meetingVideoFrames: StateFlow<List<MeetingVideoFrame>> = _meetingVideoFrames.asStateFlow()
 
+    private val _meetingRtcSignals = MutableStateFlow<List<MeetingRtcSignal>>(emptyList())
+    val meetingRtcSignals: StateFlow<List<MeetingRtcSignal>> = _meetingRtcSignals.asStateFlow()
+
+    private val _meetingSyncError = MutableStateFlow<String?>(null)
+    val meetingSyncError: StateFlow<String?> = _meetingSyncError.asStateFlow()
+
     private val _currentMeetingParticipant = MutableStateFlow<MeetingParticipant?>(null)
     val currentMeetingParticipant: StateFlow<MeetingParticipant?> = _currentMeetingParticipant.asStateFlow()
 
@@ -338,13 +344,20 @@ class ClassroomRepository(
         return Result.success(normalized)
     }
 
-    private fun launchCloudWrite(tag: String, block: suspend (FirebaseFirestore) -> Unit) {
+    private fun launchCloudWrite(
+        tag: String,
+        surfaceMeetingError: Boolean = false,
+        block: suspend (FirebaseFirestore) -> Unit
+    ) {
         if (!isCloudSessionActive()) return
         safeIoScope.launch {
             try {
                 block(getConfiguredFirestore())
             } catch (e: Exception) {
                 Log.w("ClassroomRepository", "Firestore write failed [$tag]: ${e.message}")
+                if (surfaceMeetingError) {
+                    _meetingSyncError.value = "Tatizo la mtandao/ruhusa ($tag): ${e.localizedMessage ?: "Jaribu tena"}"
+                }
             }
         }
     }
@@ -2632,6 +2645,7 @@ class ClassroomRepository(
         if (activeObservedMeetingId == meetingId && roomRealtimeListeners.isNotEmpty()) return
         stopObservingMeetingRoom()
         activeObservedMeetingId = meetingId
+        _meetingSyncError.value = null
 
         if (!isCloudSessionActive()) {
             refreshSelfMeetingParticipant(meetingId)
@@ -2642,20 +2656,40 @@ class ClassroomRepository(
             val fs = getConfiguredFirestore()
             val fRepo = FirestoreClassroomRepository(customFirestore = fs)
             val meetingDoc = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId)
+            val (localUid, _, _) = localParticipantIdentity()
 
             roomRealtimeListeners.add(
                 meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.w("ClassroomRepository", "Meeting participants sync error: ${error.message}")
+                            _meetingSyncError.value = "Hitilafu ya mtandao/ruhusa kwenye chumba: ${error.localizedMessage ?: "Jaribu tena"}"
                             return@addSnapshotListener
                         }
                         if (snapshot != null) {
+                            _meetingSyncError.value = null
                             val list = snapshot.documents.mapNotNull { doc ->
                                 doc.data?.let { fRepo.participantFromMap(doc.id, it) }
                             }.sortedWith(compareBy({ it.status.ordinal }, { it.joinedAtEpochMs }))
                             _meetingParticipants.value = list
                             refreshSelfMeetingParticipant(meetingId)
+                        }
+                    }
+            )
+
+            roomRealtimeListeners.add(
+                meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_RTC_SIGNALS)
+                    .whereEqualTo("toUid", localUid)
+                    .addSnapshotListener { snapshot, error ->
+                        if (error != null) {
+                            Log.w("ClassroomRepository", "Meeting RTC signaling sync error: ${error.message}")
+                            return@addSnapshotListener
+                        }
+                        if (snapshot != null) {
+                            val signals = snapshot.documents.mapNotNull { doc ->
+                                doc.data?.let { fRepo.rtcSignalFromMap(doc.id, it) }
+                            }.sortedBy { it.timestampEpochMs }
+                            _meetingRtcSignals.value = signals
                         }
                     }
             )
@@ -2695,6 +2729,7 @@ class ClassroomRepository(
             )
         } catch (t: Throwable) {
             Log.w("ClassroomRepository", "Failed to start meeting room listeners: ${t.message}")
+            _meetingSyncError.value = t.localizedMessage
             refreshSelfMeetingParticipant(meetingId)
         }
     }
@@ -2706,6 +2741,8 @@ class ClassroomRepository(
         _meetingParticipants.value = emptyList()
         _meetingAudioChunks.value = emptyList()
         _meetingVideoFrames.value = emptyList()
+        _meetingRtcSignals.value = emptyList()
+        _meetingSyncError.value = null
         _currentMeetingParticipant.value = null
     }
 
@@ -2725,7 +2762,8 @@ class ClassroomRepository(
             existingLocal.copy(
                 name = name,
                 role = role,
-                status = if (isHostOrStaff) MeetingParticipantStatus.ADMITTED else existingLocal.status,
+                status = if (isHostOrStaff || !meeting.requireHostApproval) MeetingParticipantStatus.ADMITTED else existingLocal.status,
+                joinedAtEpochMs = now,
                 lastActiveEpochMs = now
             )
         } else {
@@ -2751,11 +2789,36 @@ class ClassroomRepository(
             .filterNot { it.meetingId == meeting.id && it.userId == uid } + localEntry
         _currentMeetingParticipant.value = localEntry
 
-        launchCloudWrite("joinMeetingRoom") { fs ->
+        launchCloudWrite("joinMeetingRoom", surfaceMeetingError = true) { fs ->
             val fRepo = FirestoreClassroomRepository(customFirestore = fs)
-            val partRef = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+            val meetingRef = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
                 .document(meeting.id)
-                .collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
+
+            // Ensure parent meeting document exists when staff/CR joins a seeded room
+            if (isHostOrStaff) {
+                runCatching {
+                    val mSnap = meetingRef.get().await()
+                    if (!mSnap.exists()) {
+                        meetingRef.set(fRepo.meetingToMap(meeting.id, meeting), SetOptions.merge()).await()
+                    }
+                }
+            }
+
+            // Clear stale signaling documents from previous sessions
+            val signalCol = meetingRef.collection(FirestoreClassroomRepository.SUBCOLLECTION_RTC_SIGNALS)
+            runCatching {
+                val staleOutgoing = signalCol.whereEqualTo("fromUid", uid).get().await()
+                staleOutgoing.documents.forEach { d -> runCatching { d.reference.delete().await() } }
+            }
+            runCatching {
+                val staleCutoff = now - 45_000L
+                val staleIncoming = signalCol.whereEqualTo("toUid", uid).get().await()
+                staleIncoming.documents
+                    .filter { (it.getLong("timestampEpochMs") ?: 0L) < staleCutoff }
+                    .forEach { d -> runCatching { d.reference.delete().await() } }
+            }
+
+            val partRef = meetingRef.collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
                 .document(uid)
 
             val snapshot = runCatching { partRef.get().await() }.getOrNull()
@@ -2773,16 +2836,19 @@ class ClassroomRepository(
                 if (isHostOrStaff) {
                     partRef.set(fRepo.participantToMap(localEntry), SetOptions.merge()).await()
                 } else {
-                    partRef.update(
-                        mapOf(
-                            "name" to name,
-                            "role" to role.name,
-                            "isMicOn" to false,
-                            "isCameraOn" to false,
-                            "isSpeaking" to false,
-                            "lastActiveEpochMs" to System.currentTimeMillis()
-                        )
-                    ).await()
+                    val updates = mutableMapOf<String, Any>(
+                        "name" to name,
+                        "role" to role.name,
+                        "isMicOn" to false,
+                        "isCameraOn" to false,
+                        "isSpeaking" to false,
+                        "joinedAtEpochMs" to now,
+                        "lastActiveEpochMs" to now
+                    )
+                    if (!meeting.requireHostApproval && remoteStatus != "admitted") {
+                        updates["status"] = "admitted"
+                    }
+                    partRef.update(updates).await()
                 }
             } else {
                 partRef.set(fRepo.participantToMap(localEntry)).await()
@@ -2802,6 +2868,13 @@ class ClassroomRepository(
 
         launchCloudWrite("leaveMeetingRoom") { fs ->
             val meetingDoc = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId)
+            runCatching {
+                val ownSignals = meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_RTC_SIGNALS)
+                    .whereEqualTo("fromUid", uid)
+                    .get()
+                    .await()
+                ownSignals.documents.forEach { d -> runCatching { d.reference.delete().await() } }
+            }
             runCatching {
                 meetingDoc.collection(FirestoreClassroomRepository.SUBCOLLECTION_VIDEO_FRAMES)
                     .document(uid)
@@ -3049,16 +3122,42 @@ class ClassroomRepository(
             )
             audioCol.document(chunkId).set(payload).await()
 
-            // Trim sender's old audio chunks (> 15 seconds old) to keep collection compact
+            // Trim stale audio chunks (> 15s old) with a single-field query (no composite index needed)
             val cutoff = now - 15_000L
             runCatching {
                 val oldDocs = audioCol
-                    .whereEqualTo("senderId", uid)
                     .whereLessThan("timestampEpochMs", cutoff)
+                    .limit(10)
                     .get()
                     .await()
-                oldDocs.documents.forEach { d -> runCatching { d.reference.delete().await() } }
+                oldDocs.documents
+                    .filter { it.getString("senderId") == uid }
+                    .forEach { d -> runCatching { d.reference.delete().await() } }
             }
+        }
+    }
+
+    fun sendMeetingRtcSignal(signal: MeetingRtcSignal) {
+        val meetingId = signal.meetingId
+        if (meetingId.isBlank() || meetingId.contains("/") || signal.toUid.isBlank()) return
+        val (uid, _, _) = localParticipantIdentity()
+        val docId = when (signal.type) {
+            "offer", "answer" -> "${signal.type}_${signal.pairId}_$uid"
+            else -> "ice_${signal.pairId}_${uid}_${signal.sessionEpochMs}_${signal.seq}"
+        }.replace("/", "_")
+        val finalSignal = signal.copy(
+            id = docId,
+            fromUid = uid,
+            timestampEpochMs = System.currentTimeMillis()
+        )
+        launchCloudWrite("sendMeetingRtcSignal", surfaceMeetingError = true) { fs ->
+            val fRepo = FirestoreClassroomRepository(customFirestore = fs)
+            fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
+                .document(meetingId)
+                .collection(FirestoreClassroomRepository.SUBCOLLECTION_RTC_SIGNALS)
+                .document(docId)
+                .set(fRepo.rtcSignalToMap(finalSignal))
+                .await()
         }
     }
 

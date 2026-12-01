@@ -22,13 +22,15 @@
 -keep class com.google.firebase.** { *; }
 -dontwarn com.google.firebase.**
 
-# Keep CameraX, Biometric, and Media3
+# Keep CameraX, WebRTC, Biometric, and Media3
 -keep class androidx.camera.** { *; }
+-keep class org.webrtc.** { *; }
 -keep class androidx.concurrent.futures.** { *; }
 -keep class com.google.common.util.concurrent.ListenableFuture { *; }
 -keep class androidx.biometric.** { *; }
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.camera.**
+-dontwarn org.webrtc.**
 -dontwarn androidx.concurrent.futures.**
 
 # Keep Coroutines & OkHttp

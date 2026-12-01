@@ -1163,15 +1163,34 @@ fun StudentAccountProfileDialog(
                                                     color = EmeraldAccent
                                                 )
                                                 Text(text = st.savedLocationMessage, fontSize = 11.sp, color = TextSecondaryDark)
-                                                Button(
-                                                    onClick = { viewModel.openDownloadedUpdate(context) },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    modifier = Modifier.fillMaxWidth().testTag("profile_install_github_update_btn")
-                                                ) {
-                                                    Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Sakinisha Sasisho Sasa", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    text = "Hatua ya mwisho: Fungua Downloads / My Files → folda la WanyambiClass, kisha gusa faili la ${st.fileName} kusakinisha.",
+                                                    fontSize = 11.sp,
+                                                    color = TextPrimaryDark
+                                                )
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Button(
+                                                        onClick = { viewModel.openDownloadedUpdate(context) },
+                                                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("profile_install_github_update_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.InstallMobile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("Fungua Downloads", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { viewModel.openUpdateReleaseInBrowser(context, st.releasePageUrl) },
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                    ) {
+                                                        Text("Fungua GitHub", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                    }
                                                 }
                                             }
                                         }

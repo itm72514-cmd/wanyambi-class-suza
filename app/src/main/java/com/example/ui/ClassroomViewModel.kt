@@ -51,6 +51,8 @@ class ClassroomViewModel(
     val meetingParticipants = repository.meetingParticipants
     val meetingAudioChunks = repository.meetingAudioChunks
     val meetingVideoFrames = repository.meetingVideoFrames
+    val meetingRtcSignals = repository.meetingRtcSignals
+    val meetingSyncError = repository.meetingSyncError
     val currentMeetingParticipant = repository.currentMeetingParticipant
     val students = repository.students
     val announcements = repository.announcements
@@ -734,6 +736,10 @@ class ClassroomViewModel(
         seq: Long
     ) {
         repository.publishMeetingVideoFrame(meetingId, frameBase64, isCameraOn, seq)
+    }
+
+    fun sendMeetingRtcSignal(signal: MeetingRtcSignal) {
+        repository.sendMeetingRtcSignal(signal)
     }
 
     fun updateStudentStatus(studentId: String, newStatus: StudentStatus) {

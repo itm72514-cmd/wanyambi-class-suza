@@ -452,39 +452,85 @@ object GitHubAppUpdateManager {
         apkFile: File?,
         publicDownloadUri: String? = null
     ): Boolean {
-        val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR)
-        if (apkFile != null && AppSecurityGuard.isFileConfinedToAny(apkFile, listOf(updatesDir)) && apkFile.exists()) {
-            val fileProviderLaunched = runCatching {
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                true
-            }.getOrDefault(false)
-            if (fileProviderLaunched) return true
+        val canLaunchDirectApkInstaller =
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O || hasRequestInstallPackagesPermission(context)
+
+        if (canLaunchDirectApkInstaller) {
+            val updatesDir = File(context.cacheDir, UPDATES_CACHE_DIR)
+            if (apkFile != null && AppSecurityGuard.isFileConfinedToAny(apkFile, listOf(updatesDir)) && apkFile.exists()) {
+                val fileProviderLaunched = runCatching {
+                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (intent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(intent)
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (fileProviderLaunched) return true
+            }
+
+            if (!publicDownloadUri.isNullOrBlank()) {
+                val mediaUriLaunched = runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(Uri.parse(publicDownloadUri), "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (intent.resolveActivity(context.packageManager) != null) {
+                        context.startActivity(intent)
+                        true
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+                if (mediaUriLaunched) return true
+            }
         }
 
-        if (!publicDownloadUri.isNullOrBlank()) {
-            val mediaUriLaunched = runCatching {
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(Uri.parse(publicDownloadUri), "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(intent)
-                true
-            }.getOrDefault(false)
-            if (mediaUriLaunched) return true
-        }
-
-        return runCatching {
+        val downloadsOpened = runCatching {
             val downloadsIntent = Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(downloadsIntent)
             true
         }.getOrDefault(false)
+        if (downloadsOpened) return true
+
+        return runCatching {
+            val folderIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    "vnd.android.document/directory"
+                )
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(folderIntent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun hasRequestInstallPackagesPermission(context: Context): Boolean {
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(
+                        android.content.pm.PackageManager.GET_PERMISSIONS.toLong()
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    android.content.pm.PackageManager.GET_PERMISSIONS
+                )
+            }
+        }.getOrNull() ?: return false
+        return pkgInfo.requestedPermissions?.contains(android.Manifest.permission.REQUEST_INSTALL_PACKAGES) == true
     }
 
     fun openGitHubReleaseInBrowser(context: Context, url: String): Boolean {

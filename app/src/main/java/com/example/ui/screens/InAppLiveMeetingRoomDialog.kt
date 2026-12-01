@@ -1,18 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,8 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -47,19 +37,22 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.ClassMeeting
 import com.example.data.model.MeetingParticipant
 import com.example.data.model.MeetingParticipantStatus
-import com.example.data.model.MeetingVideoFrame
 import com.example.data.model.UserRole
 import com.example.data.repository.MediaStorageManager
-import com.example.data.service.MeetingMediaEngine
 import com.example.data.service.MeetingSpeechTranscriber
+import com.example.data.service.PeerRtcStatus
+import com.example.data.service.WebRtcMeetingEngine
 import com.example.ui.ClassroomViewModel
 import com.example.ui.theme.*
-import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import org.webrtc.EglBase
+import org.webrtc.RendererCommon
+import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoTrack
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -69,14 +62,14 @@ fun InAppLiveMeetingRoomDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     val currentUser by viewModel.currentUser.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
     val allTranscripts by viewModel.transcripts.collectAsState()
     val participants by viewModel.meetingParticipants.collectAsState()
     val audioChunks by viewModel.meetingAudioChunks.collectAsState()
-    val videoFrames by viewModel.meetingVideoFrames.collectAsState()
+    val rtcSignals by viewModel.meetingRtcSignals.collectAsState()
+    val meetingSyncError by viewModel.meetingSyncError.collectAsState()
     val selfParticipant by viewModel.currentMeetingParticipant.collectAsState()
 
     val liveMeeting = remember(meetings, meeting) {
@@ -105,9 +98,6 @@ fun InAppLiveMeetingRoomDialog(
     val isMicAllowed = isStaff || (selfParticipant?.isMicAllowed != false)
     val isCameraAllowed = isStaff || (selfParticipant?.isCameraAllowed != false)
 
-    var isMicActive by remember { mutableStateOf(false) }
-    var isCameraActive by remember { mutableStateOf(false) }
-    var useFrontCamera by remember { mutableStateOf(true) }
     var showCaptions by remember { mutableStateOf(false) }
     var isHandRaised by remember { mutableStateOf(false) }
     var speechLanguage by remember { mutableStateOf("sw-TZ") }
@@ -115,11 +105,24 @@ fun InAppLiveMeetingRoomDialog(
     var showParticipantsSheet by remember { mutableStateOf(false) }
     var selectedSpotlightUid by remember { mutableStateOf<String?>(null) }
 
-    val mediaEngine = remember(context) { MeetingMediaEngine(context) }
-    val isCapturingAudio by mediaEngine.isCapturingAudio.collectAsState()
-    val micRmsLevel by mediaEngine.micRmsLevel.collectAsState()
-    val isSpeakerMuted by mediaEngine.isSpeakerMuted.collectAsState()
-    val audioEngineError by mediaEngine.audioEngineError.collectAsState()
+    val rtcEngine = remember(liveMeeting.id, currentUid) {
+        WebRtcMeetingEngine(
+            context = context,
+            meetingId = liveMeeting.id,
+            localUid = currentUid,
+            onSendSignal = { signal -> viewModel.sendMeetingRtcSignal(signal) }
+        )
+    }
+    val eglBaseContext by rtcEngine.eglBaseContextFlow.collectAsState()
+    val localVideoTrack by rtcEngine.localVideoTrack.collectAsState()
+    val remoteVideoTracks by rtcEngine.remoteVideoTracks.collectAsState()
+    val peerStatuses by rtcEngine.peerStatuses.collectAsState()
+    val isMicActive by rtcEngine.isMicEnabled.collectAsState()
+    val isCameraActive by rtcEngine.isCameraEnabled.collectAsState()
+    val isFrontCamera by rtcEngine.isFrontCamera.collectAsState()
+    val isSpeakerMuted by rtcEngine.isSpeakerMuted.collectAsState()
+    val isSpeakerphoneOn by rtcEngine.isSpeakerphoneOn.collectAsState()
+    val rtcError by rtcEngine.rtcError.collectAsState()
 
     val transcriber = remember(context) { MeetingSpeechTranscriber(context) }
     val isListeningStt by transcriber.isListening.collectAsState()
@@ -127,10 +130,6 @@ fun InAppLiveMeetingRoomDialog(
     val confirmedTranscript by transcriber.confirmedTranscript.collectAsState()
     val speechStatus by transcriber.statusMessage.collectAsState()
     val speechError by transcriber.errorMessage.collectAsState()
-
-    val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
-    var activePreviewView by remember { mutableStateOf<PreviewView?>(null) }
-    var boundPreviewUseCase by remember { mutableStateOf<Preview?>(null) }
 
     val listState = rememberLazyListState()
 
@@ -143,30 +142,13 @@ fun InAppLiveMeetingRoomDialog(
         }
     }
 
-    // Mirror Compose state into thread-safe refs for Dispatchers.IO AudioRecord callback
-    val captionsEnabledRef = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-    val latestCaptionRef = remember { java.util.concurrent.atomic.AtomicReference("") }
-    LaunchedEffect(showCaptions, latestCaptionText) {
-        captionsEnabledRef.set(showCaptions)
-        latestCaptionRef.set(latestCaptionText)
-    }
-
     fun startMicTransmission() {
         if (!isAdmitted) return
         if (!isMicAllowed) {
             Toast.makeText(context, "Msimamizi amefunga maikrofoni yako kwa sasa.", Toast.LENGTH_SHORT).show()
             return
         }
-        isMicActive = true
-        mediaEngine.startAudioCapture { audioBase64, rms, seq ->
-            viewModel.publishMeetingAudioChunk(
-                meetingId = liveMeeting.id,
-                audioBase64 = audioBase64,
-                rmsLevel = rms,
-                seq = seq,
-                captionText = if (captionsEnabledRef.get()) latestCaptionRef.get() else ""
-            )
-        }
+        rtcEngine.setMicEnabled(true)
         viewModel.updateSelfMediaState(
             meetingId = liveMeeting.id,
             isMicOn = true,
@@ -178,8 +160,7 @@ fun InAppLiveMeetingRoomDialog(
     }
 
     fun stopMicTransmission() {
-        isMicActive = false
-        mediaEngine.stopAudioCapture()
+        rtcEngine.setMicEnabled(false)
         transcriber.stopListening()
         viewModel.updateSelfMediaState(
             meetingId = liveMeeting.id,
@@ -194,19 +175,13 @@ fun InAppLiveMeetingRoomDialog(
             Toast.makeText(context, "Msimamizi amezuia kamera yako kwa sasa.", Toast.LENGTH_SHORT).show()
             return
         }
-        isCameraActive = true
+        rtcEngine.setCameraEnabled(true)
         viewModel.updateSelfMediaState(meetingId = liveMeeting.id, isCameraOn = true)
     }
 
     fun stopCameraStream() {
-        isCameraActive = false
+        rtcEngine.setCameraEnabled(false)
         viewModel.updateSelfMediaState(meetingId = liveMeeting.id, isCameraOn = false)
-        viewModel.publishMeetingVideoFrame(
-            meetingId = liveMeeting.id,
-            frameBase64 = "",
-            isCameraOn = false,
-            seq = System.currentTimeMillis()
-        )
     }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
@@ -215,7 +190,6 @@ fun InAppLiveMeetingRoomDialog(
         if (granted) {
             startMicTransmission()
         } else {
-            isMicActive = false
             Toast.makeText(
                 context,
                 "Ruhusa ya maikrofoni (RECORD_AUDIO) inahitajika ili kuongea mkutanoni.",
@@ -230,7 +204,6 @@ fun InAppLiveMeetingRoomDialog(
         if (granted) {
             startCameraStream()
         } else {
-            isCameraActive = false
             Toast.makeText(
                 context,
                 "Ruhusa ya kamera (CAMERA) inahitajika ili kuwasha video.",
@@ -247,27 +220,26 @@ fun InAppLiveMeetingRoomDialog(
         }
     }
 
-    // Start AudioTrack playback whenever admitted (completely independent of Captions ON/OFF)
+    // Periodic 20s presence heartbeat so peers know room status is active
+    LaunchedEffect(liveMeeting.id, isAdmitted) {
+        if (liveMeeting.id.isNotBlank() && isAdmitted) {
+            while (isActive) {
+                delay(20_000L)
+                viewModel.updateSelfMediaState(meetingId = liveMeeting.id)
+            }
+        }
+    }
+
+    // Enforce Host admission & remote mute / camera block immediately
     LaunchedEffect(isAdmitted) {
-        if (isAdmitted) {
-            mediaEngine.startAudioPlayback()
-        } else {
+        if (!isAdmitted) {
             stopMicTransmission()
             stopCameraStream()
-            mediaEngine.stopAudioPlayback()
         }
     }
 
-    // Play incoming remote voice chunks immediately
-    LaunchedEffect(audioChunks, isAdmitted, isSpeakerMuted) {
-        if (isAdmitted) {
-            mediaEngine.enqueueRemoteAudioChunks(audioChunks, currentUid)
-        }
-    }
-
-    // Enforce Host remote mute / camera block immediately
     LaunchedEffect(isMicAllowed, isCameraAllowed) {
-        if (!isMicAllowed && (isMicActive || isCapturingAudio)) {
+        if (!isMicAllowed && isMicActive) {
             stopMicTransmission()
             Toast.makeText(context, "Msimamizi amezima maikrofoni yako.", Toast.LENGTH_SHORT).show()
         }
@@ -289,116 +261,39 @@ fun InAppLiveMeetingRoomDialog(
         }
     }
 
-    // Keep CameraX Preview surface synced safely when PreviewView switches between Full Stage and PiP
-    LaunchedEffect(boundPreviewUseCase, activePreviewView, isCameraActive, isAdmitted) {
-        runCatching {
-            boundPreviewUseCase?.surfaceProvider = if (isCameraActive && isAdmitted) {
-                activePreviewView?.surfaceProvider
-            } else {
-                null
-            }
+    val waitingParticipants = remember(participants, liveMeeting.id) {
+        participants.filter { it.meetingId == liveMeeting.id && it.status == MeetingParticipantStatus.WAITING }
+    }
+    val admittedParticipants = remember(participants, liveMeeting.id) {
+        participants.filter { it.meetingId == liveMeeting.id && it.status == MeetingParticipantStatus.ADMITTED }
+    }
+    val remoteAdmittedParticipants = remember(admittedParticipants, currentUid) {
+        admittedParticipants.filter { it.userId != currentUid }
+    }
+
+    // Sync WebRTC peer connections whenever admitted room participants change
+    LaunchedEffect(remoteAdmittedParticipants, isAdmitted) {
+        if (isAdmitted) {
+            val remoteEpochs = remoteAdmittedParticipants.associate { it.userId to it.joinedAtEpochMs }
+            rtcEngine.syncAdmittedParticipants(remoteEpochs)
+        } else {
+            rtcEngine.syncAdmittedParticipants(emptyMap())
         }
     }
 
-    // Bind / Unbind CameraX when local camera is active & admitted
-    DisposableEffect(isCameraActive, useFrontCamera, isAdmitted, lifecycleOwner) {
-        var boundProvider: ProcessCameraProvider? = null
-        var isDisposed = false
-        if (isCameraActive && isAdmitted && mediaEngine.hasCameraPermission()) {
-            val providerFutureResult = runCatching { ProcessCameraProvider.getInstance(context) }
-            val providerFuture = providerFutureResult.getOrNull()
-            if (providerFuture == null) {
-                isCameraActive = false
-                Toast.makeText(
-                    context,
-                    "Kamera ya kifaa haikupatikana kwa sasa.",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                val mainExecutor = ContextCompat.getMainExecutor(context)
-                val listener = Runnable {
-                    if (isDisposed || !isCameraActive || !isAdmitted) return@Runnable
-                    runCatching {
-                        val provider = providerFuture.get()
-                        if (isDisposed || !isCameraActive || !isAdmitted) return@Runnable
-                        boundProvider = provider
-                        val selector = if (useFrontCamera) {
-                            CameraSelector.DEFAULT_FRONT_CAMERA
-                        } else {
-                            CameraSelector.DEFAULT_BACK_CAMERA
-                        }
-                        val preview = Preview.Builder().build().also {
-                            it.surfaceProvider = activePreviewView?.surfaceProvider
-                        }
-                        boundPreviewUseCase = preview
-                        var lastFrameSentMs = 0L
-                        var frameSeq = 0L
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                            .also { analyzer ->
-                                analyzer.setAnalyzer(cameraExecutor) { imageProxy ->
-                                    try {
-                                        if (!isDisposed && isCameraActive && isAdmitted) {
-                                            val now = System.currentTimeMillis()
-                                            if (now - lastFrameSentMs >= 700L) {
-                                                lastFrameSentMs = now
-                                                val b64 = mediaEngine.encodeImageProxyToJpegBase64(
-                                                    imageProxy = imageProxy,
-                                                    isFrontCamera = useFrontCamera
-                                                )
-                                                if (!b64.isNullOrBlank()) {
-                                                    frameSeq += 1L
-                                                    viewModel.publishMeetingVideoFrame(
-                                                        meetingId = liveMeeting.id,
-                                                        frameBase64 = b64,
-                                                        isCameraOn = true,
-                                                        seq = frameSeq
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    } catch (_: Throwable) {
-                                        // Guard analyzer executor from vendor camera frame issues
-                                    } finally {
-                                        runCatching { imageProxy.close() }
-                                    }
-                                }
-                            }
-
-                        provider.unbindAll()
-                        provider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                    }.onFailure { err ->
-                        isCameraActive = false
-                        Toast.makeText(
-                            context,
-                            "Kamera haikuweza kuwashwa: ${err.localizedMessage ?: "Jaribu tena"}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                }
-                runCatching { providerFuture.addListener(listener, mainExecutor) }
-                    .onFailure {
-                        isCameraActive = false
-                    }
-            }
-        }
-
-        onDispose {
-            isDisposed = true
-            runCatching { boundPreviewUseCase?.surfaceProvider = null }
-            boundPreviewUseCase = null
-            runCatching { boundProvider?.unbindAll() }
+    // Forward incoming WebRTC SDP offers, answers, and ICE candidates from Firestore
+    LaunchedEffect(rtcSignals, remoteAdmittedParticipants, isAdmitted) {
+        if (isAdmitted && rtcSignals.isNotEmpty()) {
+            rtcEngine.handleIncomingSignals(rtcSignals)
         }
     }
 
     // Full teardown on dialog close
-    DisposableEffect(liveMeeting.id) {
+    DisposableEffect(liveMeeting.id, rtcEngine) {
         onDispose {
-            mediaEngine.stopAll()
+            rtcEngine.dispose()
             transcriber.stopListening()
             transcriber.destroy()
-            runCatching { cameraExecutor.shutdownNow() }
             viewModel.leaveMeetingRoom(liveMeeting.id)
             viewModel.stopObservingMeetingRoom()
         }
@@ -410,27 +305,20 @@ fun InAppLiveMeetingRoomDialog(
         }
     }
 
-    val waitingParticipants = remember(participants, liveMeeting.id) {
-        participants.filter { it.meetingId == liveMeeting.id && it.status == MeetingParticipantStatus.WAITING }
-    }
-    val admittedParticipants = remember(participants, liveMeeting.id) {
-        participants.filter { it.meetingId == liveMeeting.id && it.status == MeetingParticipantStatus.ADMITTED }
-    }
-
-    val remoteActiveFrames = remember(videoFrames, currentUid) {
-        videoFrames.filter { it.senderId != currentUid && it.isCameraOn && it.frameBase64.isNotBlank() }
-    }
-
-    val primaryRemoteFrame: MeetingVideoFrame? = remember(remoteActiveFrames, selectedSpotlightUid) {
-        if (selectedSpotlightUid != null && selectedSpotlightUid != currentUid) {
-            remoteActiveFrames.find { it.senderId == selectedSpotlightUid } ?: remoteActiveFrames.firstOrNull()
-        } else {
-            remoteActiveFrames.maxByOrNull { it.timestampEpochMs }
+    // Remote participants with an active camera stream
+    val remoteActiveVideoEntries = remember(remoteAdmittedParticipants, remoteVideoTracks) {
+        remoteAdmittedParticipants.mapNotNull { member ->
+            val track = remoteVideoTracks[member.userId]
+            if (track != null && member.isCameraOn) member to track else null
         }
     }
-
-    val decodedPrimaryRemoteBitmap: Bitmap? = remember(primaryRemoteFrame?.frameBase64, primaryRemoteFrame?.seq) {
-        primaryRemoteFrame?.frameBase64?.let { mediaEngine.decodeFrameBase64(it) }
+    val primaryRemoteVideoEntry = remember(remoteActiveVideoEntries, selectedSpotlightUid, currentUid) {
+        if (selectedSpotlightUid != null && selectedSpotlightUid != currentUid) {
+            remoteActiveVideoEntries.find { it.first.userId == selectedSpotlightUid }
+                ?: remoteActiveVideoEntries.firstOrNull()
+        } else {
+            remoteActiveVideoEntries.firstOrNull()
+        }
     }
 
     // Latest active spoken caption across remote & local participants (shown ONLY when showCaptions == true)
@@ -459,7 +347,7 @@ fun InAppLiveMeetingRoomDialog(
 
     Dialog(
         onDismissRequest = {
-            mediaEngine.stopAll()
+            rtcEngine.dispose()
             transcriber.stopListening()
             onDismiss()
         },
@@ -506,7 +394,7 @@ fun InAppLiveMeetingRoomDialog(
                     navigationIcon = {
                         IconButton(
                             onClick = {
-                                mediaEngine.stopAll()
+                                rtcEngine.dispose()
                                 transcriber.stopListening()
                                 onDismiss()
                             },
@@ -573,7 +461,7 @@ fun InAppLiveMeetingRoomDialog(
                     meeting = liveMeeting,
                     userName = userName,
                     onLeave = {
-                        mediaEngine.stopAll()
+                        rtcEngine.dispose()
                         onDismiss()
                     },
                     modifier = Modifier
@@ -588,7 +476,7 @@ fun InAppLiveMeetingRoomDialog(
                 MeetingAccessDeniedView(
                     meeting = liveMeeting,
                     onLeave = {
-                        mediaEngine.stopAll()
+                        rtcEngine.dispose()
                         onDismiss()
                     },
                     modifier = Modifier
@@ -599,6 +487,10 @@ fun InAppLiveMeetingRoomDialog(
                 return@Scaffold
             }
 
+            val connectedPeerCount = peerStatuses.values.count { it == PeerRtcStatus.CONNECTED }
+            val connectingPeerCount = peerStatuses.values.count { it == PeerRtcStatus.CONNECTING }
+            val hasConnectedPeer = connectedPeerCount > 0
+
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -607,59 +499,88 @@ fun InAppLiveMeetingRoomDialog(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Google Meet-style Video & Audio Stage with optional bottom Captions Overlay
+                val activeDiagnosticError = meetingSyncError ?: rtcError
+                if (!activeDiagnosticError.isNullOrBlank()) {
+                    Surface(
+                        color = AmberContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = AmberGold,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = activeDiagnosticError,
+                                color = TextPrimaryDark,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                // Google Meet / WhatsApp style Live WebRTC Video & Audio Stage
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(236.dp)
+                        .height(256.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(Brush.verticalGradient(listOf(AcademicNavyDark, AcademicNavy)))
                         .border(
                             width = 1.5.dp,
-                            color = if (isCapturingAudio || isCameraActive) EmeraldAccent else IndigoPrimary.copy(alpha = 0.4f),
+                            color = when {
+                                hasConnectedPeer -> EmeraldAccent
+                                isMicActive || isCameraActive -> EmeraldAccent.copy(alpha = 0.7f)
+                                else -> IndigoPrimary.copy(alpha = 0.4f)
+                            },
                             shape = RoundedCornerShape(18.dp)
                         )
                 ) {
-                    val showRemoteFull = decodedPrimaryRemoteBitmap != null &&
-                        (selectedSpotlightUid != currentUid || !isCameraActive)
+                    val showRemoteFull = primaryRemoteVideoEntry != null &&
+                        eglBaseContext != null &&
+                        (selectedSpotlightUid != currentUid || !isCameraActive || localVideoTrack == null)
 
                     when {
-                        showRemoteFull && decodedPrimaryRemoteBitmap != null -> {
-                            Image(
-                                bitmap = decodedPrimaryRemoteBitmap.asImageBitmap(),
-                                contentDescription = "Video ya ${primaryRemoteFrame?.senderName ?: "Mshiriki"}",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                        showRemoteFull && primaryRemoteVideoEntry != null && eglBaseContext != null -> {
+                            key("remote_webrtc_${primaryRemoteVideoEntry.first.userId}") {
+                                WebRtcVideoSurface(
+                                    eglBaseContext = eglBaseContext!!,
+                                    videoTrack = primaryRemoteVideoEntry.second,
+                                    isMirror = false,
+                                    isOverlay = false,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
-                        isCameraActive -> {
-                            key("full_cam_preview") {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        PreviewView(ctx).apply {
-                                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                                        }
-                                    },
-                                    update = { view ->
-                                        if (activePreviewView !== view) {
-                                            activePreviewView = view
-                                        }
-                                    },
-                                    onRelease = { view ->
-                                        if (activePreviewView === view) {
-                                            boundPreviewUseCase?.surfaceProvider = null
-                                            activePreviewView = null
-                                        }
-                                    },
+                        isCameraActive && localVideoTrack != null && eglBaseContext != null -> {
+                            key("local_webrtc_full") {
+                                WebRtcVideoSurface(
+                                    eglBaseContext = eglBaseContext!!,
+                                    videoTrack = localVideoTrack!!,
+                                    isMirror = isFrontCamera,
+                                    isOverlay = false,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
                         else -> {
-                            val activeSpeakerName = audioChunks.lastOrNull()?.senderName
-                                ?: admittedParticipants.firstOrNull { it.isMicOn || it.isSpeaking }?.name
-                                ?: liveMeeting.hostName
+                            val remoteSpeakingPeer = remoteAdmittedParticipants.firstOrNull { it.isMicOn || it.isSpeaking }
+                            val activeSpeakerName = when {
+                                remoteSpeakingPeer != null -> remoteSpeakingPeer.name
+                                isMicActive -> userName
+                                remoteAdmittedParticipants.isNotEmpty() -> remoteAdmittedParticipants.first().name
+                                else -> liveMeeting.hostName.ifBlank { userName }
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -672,12 +593,19 @@ fun InAppLiveMeetingRoomDialog(
                                         .size(72.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            if (isCapturingAudio) EmeraldAccent.copy(alpha = 0.25f)
-                                            else IndigoPrimary.copy(alpha = 0.28f)
+                                            when {
+                                                remoteSpeakingPeer != null || isMicActive -> EmeraldAccent.copy(alpha = 0.25f)
+                                                hasConnectedPeer -> IndigoPrimary.copy(alpha = 0.35f)
+                                                else -> IndigoPrimary.copy(alpha = 0.22f)
+                                            }
                                         )
                                         .border(
                                             width = 2.5.dp,
-                                            color = if (isCapturingAudio) EmeraldAccent else Color.White.copy(alpha = 0.45f),
+                                            color = if (remoteSpeakingPeer != null || isMicActive || hasConnectedPeer) {
+                                                EmeraldAccent
+                                            } else {
+                                                Color.White.copy(alpha = 0.45f)
+                                            },
                                             shape = CircleShape
                                         ),
                                     contentAlignment = Alignment.Center
@@ -691,7 +619,12 @@ fun InAppLiveMeetingRoomDialog(
                                 }
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = if (isCapturingAudio) "$userName anaongea sasa" else activeSpeakerName,
+                                    text = when {
+                                        remoteSpeakingPeer != null -> "${remoteSpeakingPeer.name} anaongea sasa"
+                                        isMicActive -> "$userName anaongea sasa"
+                                        remoteAdmittedParticipants.isNotEmpty() -> "${remoteAdmittedParticipants.first().name} yupo chumbani"
+                                        else -> activeSpeakerName
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 15.sp,
@@ -699,12 +632,14 @@ fun InAppLiveMeetingRoomDialog(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = audioEngineError ?: when {
-                                        isCapturingAudio -> "Sauti yako inasikika moja kwa moja chumbani"
-                                        isSpeakerMuted -> "Spika imezimwa • Washa spika kusikiliza sauti"
-                                        else -> "Washa Kamera au Maikrofoni kushiriki moja kwa moja"
+                                    text = meetingSyncError ?: rtcError ?: when {
+                                        hasConnectedPeer && isSpeakerMuted -> "Imeunganishwa Live • Spika imezimwa (gusa spika kusikia)"
+                                        hasConnectedPeer -> "Imeunganishwa Moja kwa Moja • Mnaweza kuongea na kuonana"
+                                        connectingPeerCount > 0 -> "Inaunganisha sauti na video moja kwa moja..."
+                                        remoteAdmittedParticipants.isNotEmpty() -> "Inaandaa muunganisho wa moja kwa moja..."
+                                        else -> "Unasubiri wenzako wajiunge • Washa Sauti au Kamera hapo chini"
                                     },
-                                    color = if (audioEngineError != null) AmberGold else Color(0xFFCBD5E1),
+                                    color = if (meetingSyncError != null || rtcError != null) AmberGold else Color(0xFFCBD5E1),
                                     fontSize = 11.sp,
                                     textAlign = TextAlign.Center
                                 )
@@ -713,7 +648,7 @@ fun InAppLiveMeetingRoomDialog(
                     }
 
                     // Picture-in-Picture Local Camera Mini Tile when viewing remote speaker video
-                    if (showRemoteFull && isCameraActive) {
+                    if (showRemoteFull && isCameraActive && localVideoTrack != null && eglBaseContext != null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
@@ -723,32 +658,19 @@ fun InAppLiveMeetingRoomDialog(
                                 .border(2.dp, EmeraldAccent, RoundedCornerShape(12.dp))
                                 .clickable { selectedSpotlightUid = currentUid }
                         ) {
-                            key("pip_cam_preview") {
-                                AndroidView(
-                                    factory = { ctx ->
-                                        PreviewView(ctx).apply {
-                                            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-                                            scaleType = PreviewView.ScaleType.FILL_CENTER
-                                        }
-                                    },
-                                    update = { view ->
-                                        if (activePreviewView !== view) {
-                                            activePreviewView = view
-                                        }
-                                    },
-                                    onRelease = { view ->
-                                        if (activePreviewView === view) {
-                                            boundPreviewUseCase?.surfaceProvider = null
-                                            activePreviewView = null
-                                        }
-                                    },
+                            key("local_webrtc_pip") {
+                                WebRtcVideoSurface(
+                                    eglBaseContext = eglBaseContext!!,
+                                    videoTrack = localVideoTrack!!,
+                                    isMirror = isFrontCamera,
+                                    isOverlay = true,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
                         }
                     }
 
-                    // Top Stage Status Pills (Live Audio / Camera Flip / Hand Raised)
+                    // Top Stage Status Pills (Live Connection / Audio / Camera Flip / Hand Raised)
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -758,25 +680,43 @@ fun InAppLiveMeetingRoomDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.55f),
+                            color = Color.Black.copy(alpha = 0.62f),
                             shape = RoundedCornerShape(20.dp)
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (isCapturingAudio) Icons.Default.GraphicEq else Icons.Default.HeadsetMic,
-                                    contentDescription = null,
-                                    tint = if (isCapturingAudio) EmeraldAccent else Color.White,
-                                    modifier = Modifier.size(14.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                hasConnectedPeer -> EmeraldAccent
+                                                connectingPeerCount > 0 -> AmberGold
+                                                isMicActive -> EmeraldAccent
+                                                else -> Color.White.copy(alpha = 0.65f)
+                                            }
+                                        )
                                 )
-                                Spacer(modifier = Modifier.width(5.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isCapturingAudio) "Sauti Hai" else "${admittedParticipants.size.coerceAtLeast(1)} Chumbani",
+                                    text = when {
+                                        hasConnectedPeer && primaryRemoteVideoEntry != null ->
+                                            "${primaryRemoteVideoEntry.first.name} • Live HD"
+                                        hasConnectedPeer ->
+                                            "Imeunganishwa Live ($connectedPeerCount)"
+                                        connectingPeerCount > 0 ->
+                                            "Inaunganisha..."
+                                        isMicActive -> "Maikrofoni Hai"
+                                        else -> "${admittedParticipants.size.coerceAtLeast(1)} Chumbani"
+                                    },
                                     color = Color.White,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -797,7 +737,7 @@ fun InAppLiveMeetingRoomDialog(
 
                             if (isCameraActive) {
                                 IconButton(
-                                    onClick = { useFrontCamera = !useFrontCamera },
+                                    onClick = { rtcEngine.switchCamera() },
                                     modifier = Modifier
                                         .size(36.dp)
                                         .clip(CircleShape)
@@ -896,17 +836,6 @@ fun InAppLiveMeetingRoomDialog(
                                 )
                             }
                         }
-                    } else if (isCapturingAudio) {
-                        // Subtle RMS level bar at stage bottom when Mic is live without captions
-                        LinearProgressIndicator(
-                            progress = { micRmsLevel.coerceIn(0.06f, 1f) },
-                            color = EmeraldAccent,
-                            trackColor = Color.White.copy(alpha = 0.18f),
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .fillMaxWidth()
-                                .height(4.dp)
-                        )
                     }
                 }
 
@@ -917,11 +846,14 @@ fun InAppLiveMeetingRoomDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(admittedParticipants, key = { it.userId }) { member ->
-                            val memberFrame = videoFrames.find { it.senderId == member.userId && it.isCameraOn && it.frameBase64.isNotBlank() }
+                            val hasRemoteVideo = member.userId == currentUid && isCameraActive ||
+                                (member.isCameraOn && remoteVideoTracks.containsKey(member.userId))
+                            val peerStatus = peerStatuses[member.userId]
                             ParticipantMiniChip(
                                 participant = member,
                                 isSelf = member.userId == currentUid,
-                                hasVideo = memberFrame != null,
+                                hasVideo = hasRemoteVideo,
+                                isPeerConnected = peerStatus == PeerRtcStatus.CONNECTED,
                                 isSelected = selectedSpotlightUid == member.userId,
                                 onClick = { selectedSpotlightUid = member.userId }
                             )
@@ -938,9 +870,9 @@ fun InAppLiveMeetingRoomDialog(
                     // 1. Live Voice Mic Toggle
                     FilledTonalButton(
                         onClick = {
-                            if (isMicActive || isCapturingAudio) {
+                            if (isMicActive) {
                                 stopMicTransmission()
-                            } else if (mediaEngine.hasAudioPermission()) {
+                            } else if (rtcEngine.hasAudioPermission()) {
                                 startMicTransmission()
                             } else {
                                 micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -948,8 +880,8 @@ fun InAppLiveMeetingRoomDialog(
                         },
                         enabled = isMicAllowed,
                         colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = if (isMicActive || isCapturingAudio) EmeraldContainer else SurfaceLight,
-                            contentColor = if (isMicActive || isCapturingAudio) EmeraldAccent else IndigoPrimary
+                            containerColor = if (isMicActive) EmeraldContainer else SurfaceLight,
+                            contentColor = if (isMicActive) EmeraldAccent else IndigoPrimary
                         ),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 6.dp),
@@ -959,25 +891,25 @@ fun InAppLiveMeetingRoomDialog(
                             .testTag("live_room_mic_btn")
                     ) {
                         Icon(
-                            imageVector = if (isMicActive || isCapturingAudio) Icons.Default.Mic else Icons.Default.MicOff,
+                            imageVector = if (isMicActive) Icons.Default.Mic else Icons.Default.MicOff,
                             contentDescription = "Maikrofoni",
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = if (!isMicAllowed) "Imefungwa" else if (isMicActive || isCapturingAudio) "Zima Mic" else "Sauti",
+                            text = if (!isMicAllowed) "Imefungwa" else if (isMicActive) "Zima Mic" else "Sauti",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1
                         )
                     }
 
-                    // 2. Real CameraX Video Toggle
+                    // 2. Real Live WebRTC Camera Toggle
                     FilledTonalButton(
                         onClick = {
                             if (isCameraActive) {
                                 stopCameraStream()
-                            } else if (mediaEngine.hasCameraPermission()) {
+                            } else if (rtcEngine.hasCameraPermission()) {
                                 startCameraStream()
                             } else {
                                 cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
@@ -1014,7 +946,7 @@ fun InAppLiveMeetingRoomDialog(
                         onClick = {
                             val next = !showCaptions
                             showCaptions = next
-                            if (next && (isMicActive || isCapturingAudio) && mediaEngine.hasAudioPermission()) {
+                            if (next && isMicActive && rtcEngine.hasAudioPermission()) {
                                 transcriber.startListening(speechLanguage)
                             } else if (!next) {
                                 transcriber.stopListening()
@@ -1027,7 +959,7 @@ fun InAppLiveMeetingRoomDialog(
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 6.dp),
                         modifier = Modifier
-                            .weight(0.9f)
+                            .weight(0.85f)
                             .heightIn(min = 48.dp)
                             .testTag("live_room_captions_btn")
                     ) {
@@ -1040,9 +972,26 @@ fun InAppLiveMeetingRoomDialog(
                         Text("CC", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    // 4. Speaker Audio Mute Toggle (independent of captions)
+                    // 4. Loudspeaker / Earpiece Toggle
                     FilledTonalIconButton(
-                        onClick = { mediaEngine.setSpeakerMuted(!isSpeakerMuted) },
+                        onClick = { rtcEngine.setSpeakerphoneEnabled(!isSpeakerphoneOn) },
+                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = if (isSpeakerphoneOn) EmeraldContainer else SurfaceLight,
+                            contentColor = if (isSpeakerphoneOn) EmeraldAccent else IndigoPrimary
+                        ),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("live_room_speakerphone_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeakerphoneOn) Icons.Default.SpeakerPhone else Icons.Default.PhoneInTalk,
+                            contentDescription = if (isSpeakerphoneOn) "Spika Kuu Imewaka" else "Sauti ya Sikioni"
+                        )
+                    }
+
+                    // 5. Speaker Audio Mute Toggle (independent of captions)
+                    FilledTonalIconButton(
+                        onClick = { rtcEngine.setSpeakerMuted(!isSpeakerMuted) },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
                             containerColor = if (isSpeakerMuted) RoseContainer else SurfaceLight,
                             contentColor = if (isSpeakerMuted) RoseAccent else IndigoPrimary
@@ -1310,6 +1259,46 @@ fun InAppLiveMeetingRoomDialog(
 }
 
 @Composable
+private fun WebRtcVideoSurface(
+    eglBaseContext: EglBase.Context,
+    videoTrack: VideoTrack,
+    isMirror: Boolean,
+    isOverlay: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val currentMirror by rememberUpdatedState(isMirror)
+    var boundTrack by remember { mutableStateOf<VideoTrack?>(null) }
+
+    AndroidView(
+        factory = { ctx ->
+            SurfaceViewRenderer(ctx).apply {
+                init(eglBaseContext, null)
+                setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
+                setEnableHardwareScaler(true)
+                setZOrderMediaOverlay(isOverlay)
+                setMirror(currentMirror)
+                runCatching { videoTrack.addSink(this) }
+                boundTrack = videoTrack
+            }
+        },
+        update = { renderer ->
+            renderer.setMirror(currentMirror)
+            if (boundTrack !== videoTrack) {
+                runCatching { boundTrack?.removeSink(renderer) }
+                runCatching { videoTrack.addSink(renderer) }
+                boundTrack = videoTrack
+            }
+        },
+        onRelease = { renderer ->
+            runCatching { boundTrack?.removeSink(renderer) }
+            boundTrack = null
+            runCatching { renderer.release() }
+        },
+        modifier = modifier
+    )
+}
+
+@Composable
 private fun MeetingLobbyWaitingView(
     meeting: ClassMeeting,
     userName: String,
@@ -1396,6 +1385,7 @@ private fun ParticipantMiniChip(
     participant: MeetingParticipant,
     isSelf: Boolean,
     hasVideo: Boolean,
+    isPeerConnected: Boolean,
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
@@ -1403,9 +1393,10 @@ private fun ParticipantMiniChip(
         color = if (isSelected) IndigoContainer else SurfaceLight,
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
-            width = if (participant.isMicOn || isSelected) 1.5.dp else 1.dp,
+            width = if (participant.isMicOn || isSelected || isPeerConnected) 1.5.dp else 1.dp,
             color = when {
                 participant.isMicOn -> EmeraldAccent
+                isPeerConnected -> EmeraldAccent.copy(alpha = 0.7f)
                 isSelected -> IndigoPrimary
                 else -> IndigoPrimary.copy(alpha = 0.18f)
             }
@@ -1440,6 +1431,14 @@ private fun ParticipantMiniChip(
                 color = TextPrimaryDark,
                 maxLines = 1
             )
+            if (isPeerConnected && !isSelf) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(EmeraldAccent)
+                )
+            }
             if (participant.isMicOn) {
                 Icon(Icons.Default.Mic, contentDescription = null, tint = EmeraldAccent, modifier = Modifier.size(13.dp))
             }

@@ -340,6 +340,23 @@ data class MeetingVideoFrame(
     val timestampEpochMs: Long = System.currentTimeMillis()
 )
 
+@IgnoreExtraProperties
+data class MeetingRtcSignal(
+    val id: String = "",
+    val meetingId: String = "",
+    val pairId: String = "",
+    val type: String = "",
+    val fromUid: String = "",
+    val toUid: String = "",
+    val sdp: String = "",
+    val candidate: String = "",
+    val sdpMid: String = "",
+    val sdpMLineIndex: Int = 0,
+    val sessionEpochMs: Long = 0L,
+    val seq: Long = 0L,
+    val timestampEpochMs: Long = System.currentTimeMillis()
+)
+
 data class StudentMember(
     val id: String,
     val name: String,
