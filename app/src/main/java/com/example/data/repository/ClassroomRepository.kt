@@ -16,6 +16,7 @@ import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
@@ -292,6 +293,12 @@ class ClassroomRepository(
     private val realtimeListeners = mutableListOf<ListenerRegistration>()
     private val roomRealtimeListeners = mutableListOf<ListenerRegistration>()
     private var activeObservedMeetingId: String? = null
+    private val notifiedRemoteEventKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val knownLiveMeetingIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private var initialMaterialsSnapshotDone = false
+    private var initialMeetingsSnapshotDone = false
+    private var initialAnnouncementsSnapshotDone = false
+    private var initialChatSnapshotDone = false
 
     private fun hasFirestoreConfigured(): Boolean =
         (!configuredDatabaseId.isNullOrBlank() || customFirestore != null)
@@ -356,7 +363,14 @@ class ClassroomRepository(
             } catch (e: Exception) {
                 Log.w("ClassroomRepository", "Firestore write failed [$tag]: ${e.message}")
                 if (surfaceMeetingError) {
-                    _meetingSyncError.value = "Tatizo la mtandao/ruhusa ($tag): ${e.localizedMessage ?: "Jaribu tena"}"
+                    val fbUser = auth.currentUser
+                    val hint = when {
+                        fbUser == null -> "Kikao cha akaunti kimeisha — tafadhali toka (Logout) kisha ingia tena."
+                        fbUser.email?.trim()?.lowercase() == OWNER_SUPER_ADMIN_EMAIL && !fbUser.isEmailVerified ->
+                            "Barua pepe ya Msimamizi haijathibitishwa kwenye Firebase. Thibitisha kiungo kwenye Gmail yako kisha toka na uingie tena."
+                        else -> "Tatizo la mtandao/ruhusa ($tag): ${e.localizedMessage ?: "Jaribu tena"}"
+                    }
+                    _meetingSyncError.value = hint
                 }
             }
         }
@@ -1053,6 +1067,7 @@ class ClassroomRepository(
 
     fun startRealtimeSync(firestore: FirebaseFirestore, user: CurrentUser) {
         stopRealtimeSync()
+        appContext?.let { FcmNotificationManager.retrieveToken(it) }
         val fRepo = FirestoreClassroomRepository(customFirestore = firestore)
 
         // 1. Listen to own user profile for live role/status enforcement
@@ -1220,6 +1235,36 @@ class ClassroomRepository(
                         lastSyncTime = "Sasa hivi",
                         syncMessage = "Imesawazishwa na Wanyambi Cloud"
                     )
+
+                    if (!initialMaterialsSnapshotDone) {
+                        initialMaterialsSnapshotDone = true
+                        snapshot.documents.forEach { doc -> notifiedRemoteEventKeys.add("mat_${doc.id}") }
+                    } else {
+                        snapshot.documentChanges.forEach { change ->
+                            if (change.type == DocumentChange.Type.ADDED) {
+                                val doc = change.document
+                                val eventKey = "mat_${doc.id}"
+                                if (notifiedRemoteEventKeys.add(eventKey)) {
+                                    val mapped = fRepo.materialFromMap(doc.id, doc.data)
+                                    val isOwn = mapped.authorName.equals(user.name, ignoreCase = true)
+                                    val allowedForUser = !mapped.isFacultyOnly || user.role.isAdmin
+                                    if (!isOwn && allowedForUser) {
+                                        val course = _courses.value.find { it.id == mapped.courseId }
+                                        FcmNotificationManager.dispatchNewMaterialNotification(
+                                            context = appContext,
+                                            courseCode = course?.code ?: mapped.courseId,
+                                            courseName = course?.name ?: "Wanyambi Class",
+                                            materialTitle = mapped.title,
+                                            materialType = mapped.type.name,
+                                            semesterId = mapped.semesterId,
+                                            senderName = mapped.authorName,
+                                            customId = eventKey
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         )
@@ -1237,6 +1282,55 @@ class ClassroomRepository(
                             doc.data?.let { fRepo.meetingFromMap(doc.id, it) }
                         }.sortedBy { it.scheduledDateEpochMs }
                         _meetings.value = list
+
+                        if (!initialMeetingsSnapshotDone) {
+                            initialMeetingsSnapshotDone = true
+                            list.forEach { m ->
+                                notifiedRemoteEventKeys.add("meet_${m.id}")
+                                if (m.isLive) knownLiveMeetingIds.add(m.id)
+                            }
+                        } else {
+                            snapshot.documentChanges.forEach { change ->
+                                val doc = change.document
+                                val mapped = fRepo.meetingFromMap(doc.id, doc.data)
+                                val isOwn = mapped.hostName.equals(user.name, ignoreCase = true)
+                                when (change.type) {
+                                    DocumentChange.Type.ADDED -> {
+                                        val eventKey = "meet_${mapped.id}"
+                                        if (notifiedRemoteEventKeys.add(eventKey) && !isOwn) {
+                                            FcmNotificationManager.dispatchUpcomingMeetingNotification(
+                                                context = appContext,
+                                                meetingTitle = mapped.title,
+                                                scheduledTime = mapped.scheduledTime,
+                                                hostName = mapped.hostName,
+                                                meetLink = mapped.meetLink.ifBlank { mapped.id },
+                                                customId = eventKey
+                                            )
+                                        }
+                                        if (mapped.isLive) knownLiveMeetingIds.add(mapped.id)
+                                    }
+                                    DocumentChange.Type.MODIFIED -> {
+                                        if (mapped.isLive) {
+                                            if (knownLiveMeetingIds.add(mapped.id) && !isOwn) {
+                                                FcmNotificationManager.dispatchUpcomingMeetingNotification(
+                                                    context = appContext,
+                                                    meetingTitle = "LIVE SASA: ${mapped.title}",
+                                                    scheduledTime = "Mkutano umeanza sasa hivi",
+                                                    hostName = mapped.hostName,
+                                                    meetLink = mapped.meetLink.ifBlank { mapped.id },
+                                                    customId = "meet_live_${mapped.id}_${System.currentTimeMillis() / 60000L}"
+                                                )
+                                            }
+                                        } else {
+                                            knownLiveMeetingIds.remove(mapped.id)
+                                        }
+                                    }
+                                    DocumentChange.Type.REMOVED -> {
+                                        knownLiveMeetingIds.remove(mapped.id)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
         )
@@ -1254,6 +1348,31 @@ class ClassroomRepository(
                             doc.data?.let { fRepo.announcementFromMap(doc.id, it) }
                         }.sortedByDescending { it.createdAtEpochMs }
                         _announcements.value = list
+
+                        if (!initialAnnouncementsSnapshotDone) {
+                            initialAnnouncementsSnapshotDone = true
+                            snapshot.documents.forEach { doc -> notifiedRemoteEventKeys.add("ann_${doc.id}") }
+                        } else {
+                            snapshot.documentChanges.forEach { change ->
+                                if (change.type == DocumentChange.Type.ADDED) {
+                                    val doc = change.document
+                                    val eventKey = "ann_${doc.id}"
+                                    if (notifiedRemoteEventKeys.add(eventKey)) {
+                                        val mapped = fRepo.announcementFromMap(doc.id, doc.data)
+                                        if (!mapped.author.equals(user.name, ignoreCase = true)) {
+                                            FcmNotificationManager.dispatchAnnouncementNotification(
+                                                context = appContext,
+                                                title = mapped.title,
+                                                content = mapped.content,
+                                                isUrgent = mapped.isUrgent,
+                                                author = mapped.author,
+                                                customId = eventKey
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
         )
@@ -1289,6 +1408,32 @@ class ClassroomRepository(
                             doc.data?.let { fRepo.chatMessageFromMap(doc.id, it) }
                         }
                         _chatMessages.value = list
+
+                        if (!initialChatSnapshotDone) {
+                            initialChatSnapshotDone = true
+                            snapshot.documents.forEach { doc -> notifiedRemoteEventKeys.add("chat_${doc.id}") }
+                        } else {
+                            snapshot.documentChanges.forEach { change ->
+                                if (change.type == DocumentChange.Type.ADDED) {
+                                    val doc = change.document
+                                    val eventKey = "chat_${doc.id}"
+                                    if (notifiedRemoteEventKeys.add(eventKey)) {
+                                        val mapped = fRepo.chatMessageFromMap(doc.id, doc.data)
+                                        val isOwn = mapped.senderId == user.id || mapped.senderName.equals(user.name, ignoreCase = true)
+                                        if (!isOwn) {
+                                            FcmNotificationManager.dispatchGroupChatNotification(
+                                                context = appContext,
+                                                senderName = mapped.senderName,
+                                                messageText = mapped.text.ifBlank {
+                                                    "Ametuma faili: ${mapped.attachmentTitle ?: "Kiambatisho"}"
+                                                },
+                                                customId = eventKey
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
         )
@@ -1371,6 +1516,12 @@ class ClassroomRepository(
     fun stopRealtimeSync() {
         realtimeListeners.forEach { runCatching { it.remove() } }
         realtimeListeners.clear()
+        notifiedRemoteEventKeys.clear()
+        knownLiveMeetingIds.clear()
+        initialMaterialsSnapshotDone = false
+        initialMeetingsSnapshotDone = false
+        initialAnnouncementsSnapshotDone = false
+        initialChatSnapshotDone = false
     }
 
     private suspend fun seedAcademicCurriculumIfEmpty(
@@ -1775,6 +1926,7 @@ class ClassroomRepository(
             author = _currentUser.value?.name ?: "Msimamizi wa Darasa"
         )
         _announcements.value = listOf(newAnn) + _announcements.value
+        notifiedRemoteEventKeys.add("ann_${newAnn.id}")
         launchCloudWrite("postAnnouncement") { fs ->
             val repo = FirestoreClassroomRepository(customFirestore = fs)
             fs.collection(FirestoreClassroomRepository.COLLECTION_ANNOUNCEMENTS)
@@ -1788,7 +1940,8 @@ class ClassroomRepository(
                 title = title,
                 content = content,
                 isUrgent = isUrgent,
-                author = newAnn.author
+                author = newAnn.author,
+                customId = "ann_${newAnn.id}"
             )
         }
     }
@@ -2041,7 +2194,7 @@ class ClassroomRepository(
         )
     }
 
-    private fun dispatchMaterialNotification(context: Context?, courseId: String, semesterId: String, title: String, type: MaterialType, authorName: String) {
+    private fun dispatchMaterialNotification(context: Context?, courseId: String, semesterId: String, title: String, type: MaterialType, authorName: String, docId: String? = null) {
         context?.let { ctx ->
             val course = _courses.value.find { it.id == courseId }
             FcmNotificationManager.dispatchNewMaterialNotification(
@@ -2051,7 +2204,8 @@ class ClassroomRepository(
                 materialTitle = title,
                 materialType = type.name,
                 semesterId = semesterId,
-                senderName = authorName
+                senderName = authorName,
+                customId = docId?.let { "mat_$it" }
             )
         }
     }
@@ -2095,6 +2249,7 @@ class ClassroomRepository(
             contentText = contentText
         )
         _materials.value = listOf(newMat) + _materials.value
+        notifiedRemoteEventKeys.add("mat_$docId")
 
         launchCloudWrite("addMaterial") { fs ->
             val repo = FirestoreClassroomRepository(customFirestore = fs)
@@ -2104,7 +2259,7 @@ class ClassroomRepository(
                 .await()
         }
 
-        dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName)
+        dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName, docId)
     }
 
     suspend fun uploadDeviceMaterial(
@@ -2168,8 +2323,9 @@ class ClassroomRepository(
             }
 
             _uploadProgress.value = 1f
+            notifiedRemoteEventKeys.add("mat_$docId")
             _materials.value = listOf(newMat) + _materials.value.filter { it.id != docId }
-            dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName)
+            dispatchMaterialNotification(context, courseId, semesterId, title, type, newMat.authorName, docId)
 
             Pair(true, "Nyenzo '$title' (${uploadResult.fileName}) imepakiwa kikamilifu kwenye wingu!")
         } catch (e: Exception) {
@@ -2422,6 +2578,7 @@ class ClassroomRepository(
             timestampEpochMs = System.currentTimeMillis()
         )
         _chatMessages.value = _chatMessages.value + newMsg
+        notifiedRemoteEventKeys.add("chat_$msgId")
         launchCloudWrite("sendChatMessage") { fs ->
             val repo = FirestoreClassroomRepository(customFirestore = fs)
             fs.collection(FirestoreClassroomRepository.COLLECTION_CHAT)
@@ -2433,7 +2590,8 @@ class ClassroomRepository(
             FcmNotificationManager.dispatchGroupChatNotification(
                 context = ctx,
                 senderName = user.name,
-                messageText = text.ifBlank { "Ametuma faili: ${attachmentTitle ?: "Kiambatisho"}" }
+                messageText = text.ifBlank { "Ametuma faili: ${attachmentTitle ?: "Kiambatisho"}" },
+                customId = "chat_$msgId"
             )
         }
     }
@@ -2488,11 +2646,13 @@ class ClassroomRepository(
             }
 
             _uploadProgress.value = 1f
+            notifiedRemoteEventKeys.add("chat_$msgId")
             _chatMessages.value = _chatMessages.value + newMsg
             FcmNotificationManager.dispatchGroupChatNotification(
                 context = context,
                 senderName = user.name,
-                messageText = msgText
+                messageText = msgText.ifBlank { "Ametuma faili: ${uploaded.fileName}" },
+                customId = "chat_$msgId"
             )
             Pair(true, "Faili imetumwa kwenye majadiliano!")
         } catch (e: Exception) {
@@ -2559,7 +2719,8 @@ class ClassroomRepository(
         )
         val updatedList = (_meetings.value + newMeeting).sortedBy { it.scheduledDateEpochMs }
         _meetings.value = updatedList
-        launchCloudWrite("scheduleMeeting") { fs ->
+        notifiedRemoteEventKeys.add("meet_$meetId")
+        launchCloudWrite("scheduleMeeting", surfaceMeetingError = true) { fs ->
             val repo = FirestoreClassroomRepository(customFirestore = fs)
             fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS)
                 .document(meetId)
@@ -2572,7 +2733,8 @@ class ClassroomRepository(
                 meetingTitle = title,
                 scheduledTime = "$date saa $time",
                 hostName = newMeeting.hostName,
-                meetLink = safeLink
+                meetLink = safeLink.ifBlank { meetId },
+                customId = "meet_$meetId"
             )
         }
     }
@@ -2588,11 +2750,12 @@ class ClassroomRepository(
     fun toggleMeetingLive(meetingId: String, isLive: Boolean, scope: CoroutineScope? = null) {
         if (!hasStaffOrCrPrivilege()) return
         if (meetingId.isBlank() || meetingId.contains("/")) return
+        if (isLive) knownLiveMeetingIds.add(meetingId) else knownLiveMeetingIds.remove(meetingId)
         _meetings.value = _meetings.value.map {
             if (it.id == meetingId) it.copy(isLive = isLive) else it
         }
         val updatedMeeting = _meetings.value.find { it.id == meetingId }
-        launchCloudWrite("toggleMeetingLive") { fs ->
+        launchCloudWrite("toggleMeetingLive", surfaceMeetingError = true) { fs ->
             val docRef = fs.collection(FirestoreClassroomRepository.COLLECTION_MEETINGS).document(meetingId)
             if (updatedMeeting != null) {
                 val repo = FirestoreClassroomRepository(customFirestore = fs)
@@ -2683,6 +2846,7 @@ class ClassroomRepository(
                     .addSnapshotListener { snapshot, error ->
                         if (error != null) {
                             Log.w("ClassroomRepository", "Meeting RTC signaling sync error: ${error.message}")
+                            _meetingSyncError.value = "Hitilafu ya mawimbi ya sauti/video: ${error.localizedMessage ?: "Jaribu tena"}"
                             return@addSnapshotListener
                         }
                         if (snapshot != null) {
@@ -2821,8 +2985,8 @@ class ClassroomRepository(
             val partRef = meetingRef.collection(FirestoreClassroomRepository.SUBCOLLECTION_PARTICIPANTS)
                 .document(uid)
 
-            val snapshot = runCatching { partRef.get().await() }.getOrNull()
-            if (snapshot != null && snapshot.exists()) {
+            val snapshot = partRef.get().await()
+            if (snapshot.exists()) {
                 val remoteStatus = (snapshot.getString("status") ?: "").trim().lowercase()
                 if (!isHostOrStaff && remoteStatus == "denied") {
                     val mapped = snapshot.data?.let { fRepo.participantFromMap(snapshot.id, it) }
@@ -2853,6 +3017,7 @@ class ClassroomRepository(
             } else {
                 partRef.set(fRepo.participantToMap(localEntry)).await()
             }
+            _meetingSyncError.value = null
         }
     }
 

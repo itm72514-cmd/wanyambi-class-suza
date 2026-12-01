@@ -63,8 +63,21 @@ fun formatChatAudioDuration(millis: Long): String {
     return String.format(Locale.getDefault(), "%02d:%02d", minutes, seconds)
 }
 
+fun nextVoicePlaybackSpeed(currentSpeed: Float): Float = when {
+    currentSpeed < 1.25f -> 1.5f
+    currentSpeed < 1.75f -> 2.0f
+    else -> 1.0f
+}
+
+fun formatVoicePlaybackSpeed(speed: Float): String = when {
+    speed >= 1.75f -> "2.0x"
+    speed >= 1.25f -> "1.5x"
+    else -> "1.0x"
+}
+
 /**
- * Creates and starts an AAC (.m4a) MediaRecorder for WhatsApp-style voice notes.
+ * Creates and starts an ultra-compact mono AAC (.m4a) MediaRecorder (~2.5 KB/s)
+ * for fast, low-MB WhatsApp-style voice notes.
  */
 fun createAndStartVoiceRecorder(context: Context): Pair<MediaRecorder, File> {
     val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
@@ -79,8 +92,9 @@ fun createAndStartVoiceRecorder(context: Context): Pair<MediaRecorder, File> {
         setAudioSource(MediaRecorder.AudioSource.MIC)
         setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
         setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-        setAudioEncodingBitRate(64_000)
-        setAudioSamplingRate(22_050)
+        setAudioChannels(1)
+        setAudioSamplingRate(16_000)
+        setAudioEncodingBitRate(20_000)
         setOutputFile(outFile.absolutePath)
         prepare()
         start()
@@ -390,6 +404,7 @@ fun WhatsAppVoiceNotePlayer(
     var isPlaying by remember(message.id) { mutableStateOf(false) }
     var currentMs by remember(message.id) { mutableLongStateOf(0L) }
     var totalMs by remember(message.id) { mutableLongStateOf(0L) }
+    var playbackSpeed by remember(message.id) { mutableFloatStateOf(1.0f) }
     var mediaPlayer by remember(message.id) { mutableStateOf<MediaPlayer?>(null) }
 
     DisposableEffect(message.id) {
@@ -413,7 +428,22 @@ fun WhatsAppVoiceNotePlayer(
                     if (mp.duration > 0) totalMs = mp.duration.toLong()
                 }
             }
-            delay(200L)
+            delay(180L)
+        }
+    }
+
+    fun applySpeedToPlayer(mp: MediaPlayer, speed: Float) {
+        runCatching {
+            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val next = nextVoicePlaybackSpeed(playbackSpeed)
+        playbackSpeed = next
+        val mp = mediaPlayer
+        if (mp != null && isPlaying) {
+            applySpeedToPlayer(mp, next)
         }
     }
 
@@ -426,6 +456,7 @@ fun WhatsAppVoiceNotePlayer(
                     isPlaying = false
                 } else {
                     existing.start()
+                    applySpeedToPlayer(existing, playbackSpeed)
                     isPlaying = true
                 }
             }.onFailure {
@@ -467,6 +498,7 @@ fun WhatsAppVoiceNotePlayer(
                         isLoading = false
                         totalMs = readyPlayer.duration.toLong().coerceAtLeast(0L)
                         readyPlayer.start()
+                        applySpeedToPlayer(readyPlayer, playbackSpeed)
                         isPlaying = true
                     }
                     setOnCompletionListener {
@@ -490,106 +522,118 @@ fun WhatsAppVoiceNotePlayer(
         }
     }
 
-    Surface(
-        color = Color.Black.copy(alpha = 0.06f),
-        shape = RoundedCornerShape(12.dp),
+    val accentColor = if (isMe) EmeraldAccent else IndigoPrimary
+
+    Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .widthIn(min = 196.dp, max = 236.dp)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .size(44.dp)
+                .clip(CircleShape)
+                .clickable(onClick = { togglePlayback() })
+                .testTag("chat_voice_play_button_${message.id}"),
+            contentAlignment = Alignment.Center
         ) {
-            FilledIconButton(
-                onClick = { togglePlayback() },
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = if (isMe) EmeraldAccent else IndigoPrimary,
-                    contentColor = Color.White
-                ),
+            Box(
                 modifier = Modifier
-                    .size(44.dp)
-                    .testTag("chat_voice_play_button_${message.id}")
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(accentColor),
+                contentAlignment = Alignment.Center
             ) {
                 when {
                     isLoading -> CircularProgressIndicator(
                         color = Color.White,
                         strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(16.dp)
                     )
                     isPlaying -> Icon(
                         imageVector = Icons.Default.Pause,
-                        contentDescription = "Simamisha sauti"
+                        contentDescription = "Simamisha sauti",
+                        tint = Color.White,
+                        modifier = Modifier.size(19.dp)
                     )
                     else -> Icon(
                         imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Cheza sauti"
+                        contentDescription = "Cheza sauti",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Slider(
-                    value = if (totalMs > 0L) (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f,
-                    onValueChange = { fraction ->
-                        val mp = mediaPlayer
-                        if (mp != null && totalMs > 0L) {
-                            val targetMs = (fraction * totalMs).toInt()
-                            runCatching {
-                                mp.seekTo(targetMs)
-                                currentMs = targetMs.toLong()
-                            }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 4.dp)
+        ) {
+            Slider(
+                value = if (totalMs > 0L) (currentMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f) else 0f,
+                onValueChange = { fraction ->
+                    val mp = mediaPlayer
+                    if (mp != null && totalMs > 0L) {
+                        val targetMs = (fraction * totalMs).toInt()
+                        runCatching {
+                            mp.seekTo(targetMs)
+                            currentMs = targetMs.toLong()
                         }
+                    }
+                },
+                colors = SliderDefaults.colors(
+                    thumbColor = accentColor,
+                    activeTrackColor = accentColor,
+                    inactiveTrackColor = Color.Black.copy(alpha = 0.16f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp)
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        totalMs > 0L && isPlaying -> "${formatChatAudioDuration(currentMs)} / ${formatChatAudioDuration(totalMs)}"
+                        totalMs > 0L -> formatChatAudioDuration(totalMs)
+                        isVoiceNote -> "Sauti"
+                        else -> message.attachmentTitle ?: "Sauti"
                     },
-                    colors = SliderDefaults.colors(
-                        thumbColor = if (isMe) EmeraldAccent else IndigoPrimary,
-                        activeTrackColor = if (isMe) EmeraldAccent else IndigoPrimary,
-                        inactiveTrackColor = Color.Black.copy(alpha = 0.16f)
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = TextSecondaryDark
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = accentColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { cyclePlaybackSpeed() }
+                        .testTag("chat_voice_speed_button_${message.id}")
                 ) {
                     Text(
-                        text = if (totalMs > 0L) {
-                            "${formatChatAudioDuration(currentMs)} / ${formatChatAudioDuration(totalMs)}"
-                        } else if (isVoiceNote) {
-                            "Ujumbe wa Sauti"
-                        } else {
-                            message.attachmentTitle ?: "Faili ya Sauti"
-                        },
+                        text = formatVoicePlaybackSpeed(playbackSpeed),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = TextSecondaryDark
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
                         ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
-            }
-
-            IconButton(
-                onClick = { onOpenFullPlayer(message) },
-                modifier = Modifier.size(36.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.OpenInNew,
-                    contentDescription = "Fungua kichezaji kikubwa au pakua",
-                    tint = IndigoPrimary,
-                    modifier = Modifier.size(16.dp)
-                )
             }
         }
     }

@@ -1,9 +1,15 @@
 package com.example.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -87,9 +93,27 @@ fun ClassroomApp(
         return
     }
 
+    var requestedNotifPermThisSession by remember { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { }
+
     LaunchedEffect(activeUser.id, githubUpdateRepo) {
         if (githubUpdateRepo.isNotBlank()) {
             viewModel.checkForAppUpdate(silentIfConfigured = true)
+        }
+    }
+
+    LaunchedEffect(activeUser.id) {
+        if (!requestedNotifPermThisSession && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestedNotifPermThisSession = true
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 

@@ -188,6 +188,9 @@ object FcmNotificationManager {
                         _fcmToken.value = "DEV_FCM_${UUID.randomUUID().toString().take(12).uppercase()}"
                     }
                 }
+                runCatching {
+                    FirebaseMessaging.getInstance().subscribeToTopic("wanyambi_all_students")
+                }
             } else {
                 _fcmToken.value = "DEV_FCM_${UUID.randomUUID().toString().take(12).uppercase()}"
             }
@@ -197,6 +200,8 @@ object FcmNotificationManager {
     }
 
     fun addReceivedNotification(payload: PushNotificationPayload) {
+        if (payload.id in getPersistedDeletedIds()) return
+        if (_notifications.value.any { it.id == payload.id }) return
         _notifications.value = listOf(payload) + _notifications.value
         updateUnreadCount()
     }
@@ -211,11 +216,14 @@ object FcmNotificationManager {
         materialTitle: String,
         materialType: String,
         semesterId: String,
-        senderName: String
+        senderName: String,
+        customId: String? = null
     ) {
+        val resolvedId = customId ?: "fcm_mat_${UUID.randomUUID().toString().take(8)}"
+        if (customId != null && (_notifications.value.any { it.id == resolvedId } || resolvedId in getPersistedDeletedIds())) return
         val currentTime = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val payload = PushNotificationPayload(
-            id = "fcm_mat_${UUID.randomUUID().toString().take(8)}",
+            id = resolvedId,
             title = "Nyenzo Mpya ya Somo ($courseCode)",
             body = "$senderName amepakia $materialType mpya: '$materialTitle' kwa ajili ya somo la $courseName ($semesterId).",
             category = NotificationCategory.NEW_MATERIAL,
@@ -238,11 +246,14 @@ object FcmNotificationManager {
         meetingTitle: String,
         scheduledTime: String,
         hostName: String,
-        meetLink: String
+        meetLink: String,
+        customId: String? = null
     ) {
+        val resolvedId = customId ?: "fcm_meet_${UUID.randomUUID().toString().take(8)}"
+        if (customId != null && (_notifications.value.any { it.id == resolvedId } || resolvedId in getPersistedDeletedIds())) return
         val currentTime = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val payload = PushNotificationPayload(
-            id = "fcm_meet_${UUID.randomUUID().toString().take(8)}",
+            id = resolvedId,
             title = "Mkutano wa Darasa Umeratibiwa!",
             body = "'$meetingTitle' umeratibiwa na $hostName. Muda: $scheduledTime. Kiungo: $meetLink",
             category = NotificationCategory.UPCOMING_MEETING,
@@ -264,12 +275,15 @@ object FcmNotificationManager {
         title: String,
         content: String,
         isUrgent: Boolean,
-        author: String
+        author: String,
+        customId: String? = null
     ) {
+        val resolvedId = customId ?: "fcm_ann_${UUID.randomUUID().toString().take(8)}"
+        if (customId != null && (_notifications.value.any { it.id == resolvedId } || resolvedId in getPersistedDeletedIds())) return
         val currentTime = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val alertTag = if (isUrgent) "🚨 ILANI YA DHARURA: " else "📢 Tangazo la Darasa: "
         val payload = PushNotificationPayload(
-            id = "fcm_ann_${UUID.randomUUID().toString().take(8)}",
+            id = resolvedId,
             title = "$alertTag$title",
             body = "$author: $content",
             category = NotificationCategory.ANNOUNCEMENT,
@@ -290,11 +304,14 @@ object FcmNotificationManager {
         senderName: String,
         messageText: String,
         roomName: String = "Mazungumzo ya Darasa",
-        targetRoomId: String = "general_discussion"
+        targetRoomId: String = "general_discussion",
+        customId: String? = null
     ) {
+        val resolvedId = customId ?: "fcm_chat_${UUID.randomUUID().toString().take(8)}"
+        if (customId != null && (_notifications.value.any { it.id == resolvedId } || resolvedId in getPersistedDeletedIds())) return
         val currentTime = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val payload = PushNotificationPayload(
-            id = "fcm_chat_${UUID.randomUUID().toString().take(8)}",
+            id = resolvedId,
             title = "💬 $senderName • $roomName",
             body = messageText,
             category = NotificationCategory.GROUP_CHAT,
@@ -336,7 +353,7 @@ object FcmNotificationManager {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        val notificationId = (System.currentTimeMillis() % 10000).toInt()
+        val notificationId = payload.id.hashCode()
         try {
             NotificationManagerCompat.from(context).notify(notificationId, notificationBuilder.build())
         } catch (e: SecurityException) {

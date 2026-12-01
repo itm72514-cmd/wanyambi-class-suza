@@ -206,5 +206,25 @@ class FcmNotificationManagerTest {
         assertTrue(FcmNotificationManager.notifications.value.isEmpty())
         assertEquals(0, FcmNotificationManager.unreadCount.value)
     }
+
+    @Test
+    fun testNotificationDeduplicationByCustomId() {
+        FcmNotificationManager.dispatchGroupChatNotification(
+            context = context,
+            senderName = "Amina Juma",
+            messageText = "Habari za asubuhi darasa",
+            customId = "chat_msg_unique_100"
+        )
+        FcmNotificationManager.dispatchGroupChatNotification(
+            context = context,
+            senderName = "Amina Juma",
+            messageText = "Habari za asubuhi darasa",
+            customId = "chat_msg_unique_100"
+        )
+
+        assertEquals(1, FcmNotificationManager.notifications.value.size)
+        assertEquals(1, FcmNotificationManager.unreadCount.value)
+        assertEquals("chat_msg_unique_100", FcmNotificationManager.notifications.value.first().id)
+    }
 }
 

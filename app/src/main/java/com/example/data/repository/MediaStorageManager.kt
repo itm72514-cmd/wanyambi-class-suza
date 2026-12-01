@@ -84,6 +84,41 @@ object MediaStorageManager {
     var storageBucketUnavailable: Boolean = false
 
     @Volatile
+    private var storageBucketCacheChecked: Boolean = false
+
+    private const val PREF_MEDIA_STORAGE = "wanyambi_media_prefs"
+    private const val KEY_STORAGE_UNAVAILABLE_UNTIL = "storage_bucket_unavailable_until_ms"
+    private const val STORAGE_UNAVAILABLE_TTL_MS = 12L * 60L * 60L * 1000L
+
+    private fun isStorageBucketCachedUnavailable(context: Context): Boolean {
+        if (storageBucketUnavailable) return true
+        if (!storageBucketCacheChecked) {
+            storageBucketCacheChecked = true
+            val until = runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREF_MEDIA_STORAGE, Context.MODE_PRIVATE)
+                    .getLong(KEY_STORAGE_UNAVAILABLE_UNTIL, 0L)
+            }.getOrDefault(0L)
+            if (until > System.currentTimeMillis()) {
+                storageBucketUnavailable = true
+            }
+        }
+        return storageBucketUnavailable
+    }
+
+    private fun markStorageBucketUnavailable(context: Context) {
+        storageBucketUnavailable = true
+        storageBucketCacheChecked = true
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREF_MEDIA_STORAGE, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_STORAGE_UNAVAILABLE_UNTIL, System.currentTimeMillis() + STORAGE_UNAVAILABLE_TTL_MS)
+                .apply()
+        }
+    }
+
+    @Volatile
     private var configuredDatabaseId: String? = null
 
     fun configureDatabase(context: Context) {
@@ -326,13 +361,13 @@ object MediaStorageManager {
                 effectiveMime = info.mimeType
             }
 
-            if (!storageBucketUnavailable) {
+            if (!isStorageBucketCachedUnavailable(context)) {
                 val hasBucket = !runCatching {
                     FirebaseApp.getInstance().options.storageBucket
                 }.getOrNull().isNullOrBlank()
 
                 if (!hasBucket) {
-                    storageBucketUnavailable = true
+                    markStorageBucketUnavailable(context)
                 } else {
                     val storageAttempt = uploadBytesOrUriToFirebaseStorage(
                         context = context,
@@ -348,7 +383,7 @@ object MediaStorageManager {
                     if (storageAttempt.isSuccess) {
                         return@runCatching storageAttempt.getOrThrow()
                     }
-                    storageBucketUnavailable = true
+                    markStorageBucketUnavailable(context)
                 }
             }
 
@@ -395,9 +430,9 @@ object MediaStorageManager {
         val safeName = "${System.currentTimeMillis()}_${sanitizeStorageFileName(fileName)}"
         val fullStoragePath = exactStoragePath ?: "${storageFolderPath.trimEnd('/')}/$safeName"
         val storage = FirebaseStorage.getInstance().apply {
-            maxUploadRetryTimeMillis = 5_000L
-            maxDownloadRetryTimeMillis = 5_000L
-            maxOperationRetryTimeMillis = 5_000L
+            maxUploadRetryTimeMillis = 2_500L
+            maxDownloadRetryTimeMillis = 3_500L
+            maxOperationRetryTimeMillis = 2_500L
         }
         val storageRef = storage.reference.child(fullStoragePath)
 
@@ -431,7 +466,7 @@ object MediaStorageManager {
                 val uploadTask = storageRef.putFile(Uri.fromFile(tempUploadFile), metadata)
                 val hasMadeProgress = java.util.concurrent.atomic.AtomicBoolean(false)
                 val watchdogJob = CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + kotlinx.coroutines.CoroutineExceptionHandler { _, _ -> }).launch {
-                    delay(7_500L)
+                    delay(3_000L)
                     if (!hasMadeProgress.get() && cont.isActive) {
                         uploadTask.cancel()
                         cont.resumeWithException(

@@ -11,6 +11,8 @@ import com.example.data.repository.FirestoreClassroomRepository
 import com.example.data.service.MeetingMediaEngine
 import com.example.data.service.MeetingSpeechTranscriber
 import com.example.data.service.WebRtcMeetingEngine
+import com.example.ui.screens.formatVoicePlaybackSpeed
+import com.example.ui.screens.nextVoicePlaybackSpeed
 import com.example.ui.screens.partitionChronologicalMeetings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -372,5 +374,36 @@ class MeetingLobbyAndMediaTest {
             MeetingRtcSignal(meetingId = "meet_01", pairId = "a__b", type = "offer", fromUid = "a", toUid = "", sdp = "v=0")
         )
         assertTrue(repo.meetingRtcSignals.value.isEmpty())
+    }
+
+    @Test
+    fun voicePlaybackSpeedCyclesBetweenOneOneFiveAndTwo() {
+        var speed = 1.0f
+        assertEquals("1.0x", formatVoicePlaybackSpeed(speed))
+
+        speed = nextVoicePlaybackSpeed(speed)
+        assertEquals(1.5f, speed, 0.001f)
+        assertEquals("1.5x", formatVoicePlaybackSpeed(speed))
+
+        speed = nextVoicePlaybackSpeed(speed)
+        assertEquals(2.0f, speed, 0.001f)
+        assertEquals("2.0x", formatVoicePlaybackSpeed(speed))
+
+        speed = nextVoicePlaybackSpeed(speed)
+        assertEquals(1.0f, speed, 0.001f)
+        assertEquals("1.0x", formatVoicePlaybackSpeed(speed))
+    }
+
+    @Test
+    fun webRtcLowDataProfileUsesWhatsAppScaleCaps() {
+        val lowData = WebRtcMeetingEngine.bandwidthProfileFor(lowDataMode = true)
+        val standard = WebRtcMeetingEngine.bandwidthProfileFor(lowDataMode = false)
+
+        assertTrue(lowData.fps <= 15)
+        assertTrue(lowData.maxVideoBitrateBps <= 200_000)
+        assertTrue(lowData.maxAudioBitrateBps <= 24_000)
+        assertTrue(lowData.width < standard.width)
+        assertTrue(lowData.maxVideoBitrateBps < standard.maxVideoBitrateBps)
+        assertTrue(lowData.maxAudioBitrateBps < standard.maxAudioBitrateBps)
     }
 }

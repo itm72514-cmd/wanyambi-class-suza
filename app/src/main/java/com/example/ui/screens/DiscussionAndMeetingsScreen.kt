@@ -523,9 +523,9 @@ fun WhatsAppStyleChatView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)
+                .padding(horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
         ) {
             if (messages.isEmpty()) {
                 item {
@@ -935,6 +935,11 @@ fun ChatBubble(
     onOpenAttachment: (ChatMessage) -> Unit = {}
 ) {
     var showActionMenu by remember { mutableStateOf(false) }
+    val hasAttachment = message.attachmentType != null
+    val isShortSingleLineText = !hasAttachment &&
+        message.text.isNotBlank() &&
+        message.text.length <= 24 &&
+        !message.text.contains('\n')
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -950,67 +955,83 @@ fun ChatBubble(
                     role = senderProfile?.role ?: message.senderRole,
                     profilePhotoUri = senderProfile?.profilePhotoUri,
                     avatarId = senderProfile?.avatarId ?: "avatar_cow",
-                    size = 34.dp,
+                    size = 28.dp,
                     modifier = Modifier
                         .clip(CircleShape)
                         .clickable { onClickProfile() }
                         .testTag("chat_sender_avatar_${message.id}")
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
             }
 
-            Surface(
-                color = if (isMe) EmeraldContainer else SurfaceLight,
-                shape = RoundedCornerShape(
-                    topStart = 16.dp,
-                    topEnd = 16.dp,
-                    bottomStart = if (isMe) 16.dp else 2.dp,
-                    bottomEnd = if (isMe) 2.dp else 16.dp
-                ),
-                shadowElevation = 1.dp,
-                modifier = Modifier.widthIn(max = 282.dp)
-            ) {
-                Column(modifier = Modifier.padding(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            Box {
+                Surface(
+                    color = if (isMe) EmeraldContainer else SurfaceLight,
+                    shape = RoundedCornerShape(
+                        topStart = 14.dp,
+                        topEnd = 14.dp,
+                        bottomStart = if (isMe) 14.dp else 3.dp,
+                        bottomEnd = if (isMe) 3.dp else 14.dp
+                    ),
+                    shadowElevation = 1.dp,
+                    modifier = Modifier
+                        .widthIn(min = 60.dp, max = 278.dp)
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = 14.dp,
+                                topEnd = 14.dp,
+                                bottomStart = if (isMe) 14.dp else 3.dp,
+                                bottomEnd = if (isMe) 3.dp else 14.dp
+                            )
+                        )
+                        .clickable {
+                            if (canDelete || !isMe || !message.attachmentUrl.isNullOrBlank()) {
+                                showActionMenu = true
+                            }
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
+                        // Incoming sender header (compact wrap-content, never fillMaxWidth)
                         if (!isMe) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
+                                    .clip(RoundedCornerShape(4.dp))
                                     .clickable { onClickProfile() }
+                                    .padding(bottom = 1.dp)
                             ) {
                                 Text(
                                     text = senderProfile?.name ?: message.senderName,
                                     style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = when (message.senderRole) {
                                             UserRole.SUPER_ADMIN, UserRole.ADMIN, UserRole.CO_ADMIN -> AmberGold
                                             UserRole.CR -> IndigoPrimary
                                             UserRole.STUDENT -> EmeraldAccent
                                         }
-                                    )
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.widthIn(max = 185.dp)
                                 )
                                 if (message.senderRole.isAdmin) {
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Surface(
                                         color = AmberGold,
                                         shape = RoundedCornerShape(3.dp)
                                     ) {
                                         Text(
-                                            text = if (message.senderRole == UserRole.SUPER_ADMIN) "SUPER ADMIN" else if (message.senderRole == UserRole.CO_ADMIN) "CO-ADMIN" else "ADMIN",
+                                            text = if (message.senderRole == UserRole.SUPER_ADMIN) "SUPER" else if (message.senderRole == UserRole.CO_ADMIN) "CO" else "ADMIN",
                                             color = Color.White,
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
                                         )
                                     }
                                 } else if (message.senderRole == UserRole.CR) {
-                                    Spacer(modifier = Modifier.width(4.dp))
                                     Surface(
                                         color = IndigoPrimary,
                                         shape = RoundedCornerShape(3.dp)
@@ -1020,197 +1041,216 @@ fun ChatBubble(
                                             color = Color.White,
                                             fontSize = 8.sp,
                                             fontWeight = FontWeight.Bold,
-                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                                            modifier = Modifier.padding(horizontal = 3.dp, vertical = 0.5.dp)
                                         )
                                     }
                                 }
                             }
-                        } else {
+                        }
+
+                        // Attached Material preview
+                        if (hasAttachment) {
+                            if (message.attachmentType == MaterialType.AUDIO && !message.attachmentUrl.isNullOrBlank()) {
+                                WhatsAppVoiceNotePlayer(
+                                    message = message,
+                                    isMe = isMe,
+                                    onOpenFullPlayer = onOpenAttachment
+                                )
+                            } else {
+                                if (message.attachmentType == MaterialType.PHOTO && !message.attachmentUrl.isNullOrBlank()) {
+                                    val bubbleContext = androidx.compose.ui.platform.LocalContext.current
+                                    val chatImageModel by produceState<Any?>(
+                                        initialValue = message.attachmentUrl.takeIf {
+                                            !it.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
+                                        },
+                                        key1 = message.id,
+                                        key2 = message.attachmentUrl
+                                    ) {
+                                        val rawUrl = message.attachmentUrl
+                                        value = if (rawUrl.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)) {
+                                            MediaStorageManager.resolveCloudUriToLocalFile(
+                                                context = bubbleContext,
+                                                cloudUrl = rawUrl,
+                                                fileNameHint = message.attachmentTitle ?: "${message.id}.jpg"
+                                            )
+                                        } else rawUrl
+                                    }
+                                    if (chatImageModel != null) {
+                                        AsyncImage(
+                                            model = chatImageModel,
+                                            contentDescription = message.attachmentTitle ?: "Picha",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .width(232.dp)
+                                                .height(148.dp)
+                                                .padding(vertical = 2.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable { onOpenAttachment(message) }
+                                        )
+                                    }
+                                }
+                                if (message.attachmentType != MaterialType.PHOTO || message.attachmentUrl.isNullOrBlank()) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.06f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .width(232.dp)
+                                            .padding(vertical = 2.dp)
+                                            .clickable { onOpenAttachment(message) }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = when (message.attachmentType) {
+                                                    MaterialType.VIDEO -> Icons.Default.PlayCircle
+                                                    MaterialType.AUDIO -> Icons.Default.GraphicEq
+                                                    MaterialType.PHOTO -> Icons.Default.Image
+                                                    else -> Icons.Default.Description
+                                                },
+                                                contentDescription = null,
+                                                tint = IndigoPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = message.attachmentTitle ?: "Kiambatisho",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = TextPrimaryDark
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (!message.attachmentUrl.isNullOrBlank()) {
+                                                    Text(
+                                                        text = if (message.attachmentType == MaterialType.VIDEO) "Gusa kucheza" else "Gusa kufungua",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            color = IndigoPrimary,
+                                                            fontSize = 9.sp
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                            if (!message.attachmentUrl.isNullOrBlank()) {
+                                                Icon(
+                                                    imageVector = Icons.Default.OpenInNew,
+                                                    contentDescription = null,
+                                                    tint = IndigoPrimary,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isShortSingleLineText) {
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onClickProfile() }
+                                verticalAlignment = Alignment.Bottom,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "${senderProfile?.name?.substringBefore(" ") ?: "Wewe"} (Wewe)",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        color = EmeraldAccent
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = TextPrimaryDark,
+                                        lineHeight = 19.sp
                                     ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = message.timestamp,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = TextMutedDark,
+                                        fontSize = 9.sp
+                                    )
                                 )
                             }
-                        }
-
-                        Box {
-                            IconButton(
-                                onClick = { showActionMenu = true },
-                                modifier = Modifier.size(20.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Chaguo za ujumbe",
-                                    tint = TextMutedDark,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showActionMenu,
-                                onDismissRequest = { showActionMenu = false }
-                            ) {
-                                if (canDelete) {
-                                    DropdownMenuItem(
-                                        text = { Text("Futa Ujumbe", color = RoseAccent) },
-                                        leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = RoseAccent) },
-                                        onClick = {
-                                            showActionMenu = false
-                                            onDelete()
-                                        }
-                                    )
-                                }
-                                if (!isMe) {
-                                    DropdownMenuItem(
-                                        text = { Text("Ripoti Ujumbe") },
-                                        leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = AmberGold) },
-                                        onClick = {
-                                            showActionMenu = false
-                                            onReport()
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Attached Material preview (inline Voice Note player, Image thumbnail, or clickable Video/Doc card)
-                    if (message.attachmentType != null) {
-                        if (message.attachmentType == MaterialType.AUDIO && !message.attachmentUrl.isNullOrBlank()) {
-                            WhatsAppVoiceNotePlayer(
-                                message = message,
-                                isMe = isMe,
-                                onOpenFullPlayer = onOpenAttachment
-                            )
                         } else {
-                            if (message.attachmentType == MaterialType.PHOTO && !message.attachmentUrl.isNullOrBlank()) {
-                                val bubbleContext = androidx.compose.ui.platform.LocalContext.current
-                                val chatImageModel by produceState<Any?>(
-                                    initialValue = message.attachmentUrl.takeIf {
-                                        !it.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)
-                                    },
-                                    key1 = message.id,
-                                    key2 = message.attachmentUrl
-                                ) {
-                                    val rawUrl = message.attachmentUrl
-                                    value = if (rawUrl.startsWith(MediaStorageManager.FIRESTORE_CLOUD_PREFIX)) {
-                                        MediaStorageManager.resolveCloudUriToLocalFile(
-                                            context = bubbleContext,
-                                            cloudUrl = rawUrl,
-                                            fileNameHint = message.attachmentTitle ?: "${message.id}.jpg"
-                                        )
-                                    } else rawUrl
-                                }
-                                if (chatImageModel != null) {
-                                    AsyncImage(
-                                        model = chatImageModel,
-                                        contentDescription = message.attachmentTitle ?: "Picha",
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(160.dp)
-                                            .padding(vertical = 4.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { onOpenAttachment(message) }
+                            if (message.text.isNotBlank()) {
+                                Text(
+                                    text = message.text,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        color = TextPrimaryDark,
+                                        lineHeight = 19.sp
                                     )
-                                }
+                                )
                             }
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.06f),
-                                shape = RoundedCornerShape(8.dp),
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 6.dp)
-                                    .clickable { onOpenAttachment(message) }
+                                    .align(Alignment.End)
+                                    .padding(top = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = when (message.attachmentType) {
-                                            MaterialType.VIDEO -> Icons.Default.PlayCircle
-                                            MaterialType.AUDIO -> Icons.Default.GraphicEq
-                                            MaterialType.PHOTO -> Icons.Default.Image
-                                            else -> Icons.Default.Description
-                                        },
-                                        contentDescription = null,
-                                        tint = IndigoPrimary,
-                                        modifier = Modifier.size(20.dp)
+                                Text(
+                                    text = message.timestamp,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        color = TextMutedDark,
+                                        fontSize = 9.sp
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = message.attachmentTitle ?: "Kiambatisho cha Somo",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = TextPrimaryDark
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (!message.attachmentUrl.isNullOrBlank()) {
-                                            Text(
-                                                text = if (message.attachmentType == MaterialType.VIDEO) "Gusa kucheza video" else "Gusa hapa kufungua",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    color = IndigoPrimary,
-                                                    fontSize = 9.sp
-                                                )
-                                            )
-                                        }
-                                    }
-                                    if (!message.attachmentUrl.isNullOrBlank()) {
-                                        Icon(
-                                            imageVector = Icons.Default.OpenInNew,
-                                            contentDescription = null,
-                                            tint = IndigoPrimary,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+                                )
+                                if (canDelete || !isMe) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Chaguo za ujumbe",
+                                        tint = TextMutedDark.copy(alpha = 0.7f),
+                                        modifier = Modifier.size(11.dp)
+                                    )
                                 }
                             }
                         }
                     }
+                }
 
-                    if (message.text.isNotBlank()) {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(color = TextPrimaryDark)
+                DropdownMenu(
+                    expanded = showActionMenu,
+                    onDismissRequest = { showActionMenu = false }
+                ) {
+                    if (!message.attachmentUrl.isNullOrBlank()) {
+                        DropdownMenuItem(
+                            text = { Text("Fungua / Pakua Faili") },
+                            leadingIcon = { Icon(Icons.Default.OpenInNew, contentDescription = null, tint = IndigoPrimary) },
+                            onClick = {
+                                showActionMenu = false
+                                onOpenAttachment(message)
+                            }
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    Text(
-                        text = message.timestamp,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            color = TextMutedDark,
-                            fontSize = 9.sp
-                        ),
-                        modifier = Modifier.align(Alignment.End)
-                    )
+                    if (canDelete) {
+                        DropdownMenuItem(
+                            text = { Text("Futa Ujumbe", color = RoseAccent) },
+                            leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = RoseAccent) },
+                            onClick = {
+                                showActionMenu = false
+                                onDelete()
+                            }
+                        )
+                    }
+                    if (!isMe) {
+                        DropdownMenuItem(
+                            text = { Text("Ripoti Ujumbe") },
+                            leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = AmberGold) },
+                            onClick = {
+                                showActionMenu = false
+                                onReport()
+                            }
+                        )
+                    }
                 }
             }
 
             if (isMe) {
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 UserProfileAvatar(
                     name = senderProfile?.name ?: message.senderName,
                     role = senderProfile?.role ?: message.senderRole,
                     profilePhotoUri = senderProfile?.profilePhotoUri,
                     avatarId = senderProfile?.avatarId ?: "avatar_cow",
-                    size = 28.dp,
+                    size = 24.dp,
                     borderColor = EmeraldAccent.copy(alpha = 0.4f),
                     modifier = Modifier
                         .clip(CircleShape)

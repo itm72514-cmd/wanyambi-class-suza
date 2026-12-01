@@ -11,12 +11,15 @@ import androidx.core.content.ContextCompat
 import com.example.data.model.MeetingRtcSignal
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -51,11 +54,19 @@ enum class PeerRtcStatus {
     FAILED
 }
 
+data class RtcBandwidthProfile(
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val maxVideoBitrateBps: Int,
+    val maxAudioBitrateBps: Int
+)
+
 /**
  * Real-time peer-to-peer WebRTC audio & video engine backed by Cloud Firestore signaling.
  *
  * - Provides WhatsApp / Google Meet style full-duplex Opus voice (with hardware AEC + NS)
- *   and 24fps hardware-encoded VP8/H.264 video across admitted room participants.
+ *   and low-MB adaptive video across admitted room participants.
  * - Uses deterministic lexicographical Offerer / Polite-Peer rules to eliminate SDP glare.
  * - Serializes all native PeerConnection calls on a dedicated single-thread executor.
  */
@@ -70,6 +81,25 @@ class WebRtcMeetingEngine(
         private val factoryInitLock = Any()
         @Volatile
         private var factoryInitialized = false
+
+        val LOW_DATA_PROFILE = RtcBandwidthProfile(
+            width = 384,
+            height = 288,
+            fps = 15,
+            maxVideoBitrateBps = 180_000,
+            maxAudioBitrateBps = 20_000
+        )
+
+        val STANDARD_PROFILE = RtcBandwidthProfile(
+            width = 640,
+            height = 480,
+            fps = 24,
+            maxVideoBitrateBps = 450_000,
+            maxAudioBitrateBps = 32_000
+        )
+
+        fun bandwidthProfileFor(lowDataMode: Boolean): RtcBandwidthProfile =
+            if (lowDataMode) LOW_DATA_PROFILE else STANDARD_PROFILE
 
         fun deterministicPairId(uidA: String, uidB: String): String =
             if (uidA < uidB) "${uidA}__${uidB}" else "${uidB}__${uidA}"
@@ -143,13 +173,21 @@ class WebRtcMeetingEngine(
     private val _isSpeakerphoneOn = MutableStateFlow(true)
     val isSpeakerphoneOn: StateFlow<Boolean> = _isSpeakerphoneOn.asStateFlow()
 
+    private val _isLowDataMode = MutableStateFlow(true)
+    val isLowDataMode: StateFlow<Boolean> = _isLowDataMode.asStateFlow()
+
+    private val _activeSpeakerUids = MutableStateFlow<Set<String>>(emptySet())
+    val activeSpeakerUids: StateFlow<Set<String>> = _activeSpeakerUids.asStateFlow()
+
     private val _rtcError = MutableStateFlow<String?>(null)
     val rtcError: StateFlow<String?> = _rtcError.asStateFlow()
 
     private var localAudioTrack: AudioTrack? = null
     private val peers = mutableMapOf<String, PeerEntry>()
     private val remoteAudioTracks = mutableMapOf<String, AudioTrack>()
+    private val speakerLastActiveMs = mutableMapOf<String, Long>()
     private var desiredRemoteUids: Set<String> = emptySet()
+    private var statsMonitorJob: Job? = null
 
     private class PeerEntry(
         val peerUid: String,
@@ -171,6 +209,12 @@ class WebRtcMeetingEngine(
     init {
         rtcScope.launch {
             initializeFactoryInternal()
+        }
+        statsMonitorJob = rtcScope.launch {
+            while (isActive && !isDisposed.get()) {
+                pollActiveSpeakersInternal()
+                delay(550L)
+            }
         }
     }
 
@@ -267,6 +311,20 @@ class WebRtcMeetingEngine(
         }
     }
 
+    fun setLowDataMode(enabled: Boolean) {
+        _isLowDataMode.value = enabled
+        rtcScope.launch {
+            if (isDisposed.get()) return@launch
+            val profile = bandwidthProfileFor(enabled)
+            if (_isCameraEnabled.value && videoCapturer != null) {
+                runCatching {
+                    videoCapturer?.changeCaptureFormat(profile.width, profile.height, profile.fps)
+                }
+            }
+            peers.values.forEach { applyBandwidthCapsToPeerInternal(it) }
+        }
+    }
+
     fun setMicEnabled(enabled: Boolean) {
         if (enabled && !hasAudioPermission()) {
             _rtcError.value = "Ruhusa ya maikrofoni haijatolewa."
@@ -346,8 +404,9 @@ class WebRtcMeetingEngine(
         egl: EglBase,
         front: Boolean
     ) {
+        val profile = bandwidthProfileFor(_isLowDataMode.value)
         if (_localVideoTrack.value != null && videoCapturer != null) {
-            runCatching { videoCapturer?.startCapture(640, 480, 24) }
+            runCatching { videoCapturer?.startCapture(profile.width, profile.height, profile.fps) }
             _localVideoTrack.value?.setEnabled(true)
             _isCameraEnabled.value = true
             return
@@ -364,7 +423,7 @@ class WebRtcMeetingEngine(
             val helper = SurfaceTextureHelper.create("WanyambiCapture", egl.eglBaseContext)
             val src = factory.createVideoSource(capturer.isScreencast)
             capturer.initialize(helper, appContext, src.capturerObserver)
-            capturer.startCapture(640, 480, 24)
+            capturer.startCapture(profile.width, profile.height, profile.fps)
 
             val track = factory.createVideoTrack("wanyambi_video_$localUid", src)
             track.setEnabled(true)
@@ -429,6 +488,7 @@ class WebRtcMeetingEngine(
                 } else {
                     entry.pc.addTrack(track, listOf("wanyambi_stream_$localUid"))
                 }
+                applyBandwidthCapsToPeerInternal(entry)
             }
         }
     }
@@ -442,6 +502,84 @@ class WebRtcMeetingEngine(
                     transceiver.sender.setTrack(track, false)
                 } else {
                     entry.pc.addTrack(track, listOf("wanyambi_stream_$localUid"))
+                }
+                applyBandwidthCapsToPeerInternal(entry)
+            }
+        }
+    }
+
+    private fun applyBandwidthCapsToPeerInternal(entry: PeerEntry) {
+        val profile = bandwidthProfileFor(_isLowDataMode.value)
+        runCatching {
+            val videoSender = entry.videoTransceiver?.sender
+            if (videoSender != null) {
+                val params = videoSender.parameters
+                params.encodings.forEach { encoding ->
+                    encoding.maxBitrateBps = profile.maxVideoBitrateBps
+                    encoding.maxFramerate = profile.fps
+                }
+                videoSender.parameters = params
+            }
+        }
+        runCatching {
+            val audioSender = entry.audioTransceiver?.sender
+            if (audioSender != null) {
+                val params = audioSender.parameters
+                params.encodings.forEach { encoding ->
+                    encoding.maxBitrateBps = profile.maxAudioBitrateBps
+                }
+                audioSender.parameters = params
+            }
+        }
+    }
+
+    private fun pollActiveSpeakersInternal() {
+        if (isDisposed.get()) return
+        val now = System.currentTimeMillis()
+        if (!_isMicEnabled.value) {
+            speakerLastActiveMs.remove(localUid)
+        }
+        // Expire stale active speakers first
+        speakerLastActiveMs.entries.removeIf { (_, lastMs) -> now - lastMs > 1_250L }
+
+        if (peers.isEmpty()) {
+            val next = if (_isMicEnabled.value) setOf(localUid) else emptySet()
+            if (_activeSpeakerUids.value != next) {
+                _activeSpeakerUids.value = next
+            }
+            return
+        }
+
+        peers.values.forEach { entry ->
+            runCatching {
+                entry.pc.getStats { report ->
+                    val ts = System.currentTimeMillis()
+                    var remoteSpoke = false
+                    var localSpoke = false
+                    report.statsMap.values.forEach { stats ->
+                        val kind = (stats.members["kind"] ?: stats.members["mediaType"]) as? String
+                        val level = (stats.members["audioLevel"] as? Number)?.toDouble() ?: 0.0
+                        if (kind == "audio" && level > 0.018) {
+                            when (stats.type) {
+                                "inbound-rtp" -> remoteSpoke = true
+                                "media-source" -> localSpoke = true
+                            }
+                        }
+                    }
+                    rtcScope.launch {
+                        if (isDisposed.get()) return@launch
+                        if (remoteSpoke) {
+                            speakerLastActiveMs[entry.peerUid] = ts
+                        }
+                        if (localSpoke && _isMicEnabled.value) {
+                            speakerLastActiveMs[localUid] = ts
+                        }
+                        speakerLastActiveMs.entries.removeIf { (_, lastMs) -> ts - lastMs > 1_250L }
+                        val activeSet = speakerLastActiveMs.keys.toSet()
+                        if (_activeSpeakerUids.value != activeSet) {
+                            _activeSpeakerUids.value = activeSet
+                        }
+                    }
                 }
             }
         }
@@ -634,6 +772,7 @@ class WebRtcMeetingEngine(
             videoTransceiver = videoTransceiver
         )
         peers[remoteUid] = entry
+        applyBandwidthCapsToPeerInternal(entry)
         _peerStatuses.value = _peerStatuses.value + (remoteUid to PeerRtcStatus.CONNECTING)
 
         if (shouldInitiateOffer(localUid, remoteUid)) {
@@ -810,12 +949,15 @@ class WebRtcMeetingEngine(
             runCatching { entry.pc.dispose() }
         }
         remoteAudioTracks.remove(remoteUid)
+        speakerLastActiveMs.remove(remoteUid)
+        _activeSpeakerUids.value = speakerLastActiveMs.keys.toSet()
         _remoteVideoTracks.value = _remoteVideoTracks.value - remoteUid
         _peerStatuses.value = _peerStatuses.value - remoteUid
     }
 
     fun dispose() {
         if (!isDisposed.compareAndSet(false, true)) return
+        statsMonitorJob?.cancel()
         rtcScope.cancel()
         runCatching {
             rtcExecutor.execute {
